@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var version = "dev"
+
+const maxOutput = 2 << 20
+
+type M = map[string]any
+
+type tool struct {
+	path          []string
+	desc          string
+	props         M
+	required      []string
+	write, upload bool
+}
+
+func field(desc string) M                       { return M{"type": "string", "description": desc, "minLength": 1} }
+func enumeration(desc string, enum ...string) M { p := field(desc); p["enum"] = enum; return p }
+func keywords() M {
+	return M{"type": "array", "items": field("搜索词"), "minItems": 1, "maxItems": 10}
+}
+
+var tools = map[string]tool{
+	"wecom_doc_search":      {[]string{"doc", "search"}, "搜索可访问的企业微信文档。", M{"keywords": keywords(), "limit": M{"type": "integer", "minimum": 1, "maximum": 50}, "cursor": field("上一页返回的游标"), "search_scope": enumeration("搜索范围", "title", "title_content", "content")}, []string{"keywords"}, false, false},
+	"wecom_doc_get":         {[]string{"doc", "contents", "get"}, "按 docid 读取在线文档。", M{"docid": field("文档 ID"), "content_type": enumeration("返回格式，默认 markdown", "markdown", "text")}, []string{"docid"}, false, false},
+	"wecom_doc_append":      {[]string{"doc", "contents", "append"}, "向已有在线文档末尾追加纯文本，不覆盖现有内容。", M{"docid": field("文档 ID"), "content": field("要追加的纯文本")}, []string{"docid", "content"}, true, false},
+	"wecom_doc_import_text": {[]string{"doc", "import"}, "将给定纯文本导入为新的在线文档；不读取调用方或宿主机文件。", M{"title": field("文档名，不加扩展名"), "content": field("UTF-8 纯文本正文")}, []string{"title", "content"}, true, true},
+	"wecom_contact_search":  {[]string{"contact", "users", "search"}, "按姓名、拼音、英文名或别名搜索通讯录。", M{"keywords": keywords()}, []string{"keywords"}, false, false},
+}
+var order = []string{"wecom_doc_search", "wecom_doc_get", "wecom_doc_append", "wecom_doc_import_text", "wecom_contact_search"}
+
+type request struct {
+	JSONRPC string
+	ID      json.RawMessage
+	Method  string
+	Params  json.RawMessage
+}
+type capBuffer struct {
+	bytes.Buffer
+	overflow bool
+}
+
+func (b *capBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	left := maxOutput - b.Len()
+	if left < n {
+		b.overflow = true
+		p = p[:left]
+	}
+	_, err := b.Buffer.Write(p)
+	return n, err
+}
+func visible(t tool) bool { return !t.write || os.Getenv("WECOM_MCP_ENABLE_WRITES") == "1" }
+func toolResult(msg string, isError bool) M {
+	return M{"content": []M{{"type": "text", "text": msg}}, "isError": isError}
+}
+func validate(props M, required []string, args M) error {
+	for _, k := range required {
+		if _, ok := args[k]; !ok {
+			return fmt.Errorf("missing field: %s", k)
+		}
+	}
+	for k, v := range args {
+		p, ok := props[k].(M)
+		if !ok {
+			return fmt.Errorf("unknown field: %s", k)
+		}
+		switch p["type"] {
+		case "string":
+			s, ok := v.(string)
+			if !ok || strings.TrimSpace(s) == "" || len(s) > 96*1024 || strings.ContainsRune(s, 0) {
+				return fmt.Errorf("invalid text field: %s", k)
+			}
+			if list, ok := p["enum"].([]string); ok {
+				found := false
+				for _, e := range list {
+					found = found || s == e
+				}
+				if !found {
+					return fmt.Errorf("invalid choice: %s", k)
+				}
+			}
+		case "array":
+			a, ok := v.([]any)
+			if !ok || len(a) < 1 || len(a) > 10 {
+				return fmt.Errorf("invalid keyword list: %s", k)
+			}
+			for _, i := range a {
+				s, ok := i.(string)
+				if !ok || strings.TrimSpace(s) == "" || len(s) > 512 || strings.ContainsRune(s, 0) {
+					return fmt.Errorf("invalid keyword: %s", k)
+				}
+			}
+		case "integer":
+			n, ok := v.(float64)
+			if !ok || n < 1 || n > 50 || n != float64(int(n)) {
+				return fmt.Errorf("invalid integer: %s", k)
+			}
+		}
+	}
+	return nil
+}
+func call(ctx context.Context, bin string, t tool, args M) M {
+	if e := validate(t.props, t.required, args); e != nil {
+		return toolResult(e.Error(), true)
+	}
+	work, err := os.MkdirTemp("", "wecom-mcp-")
+	if err != nil {
+		return toolResult("cannot create private working directory", true)
+	}
+	defer os.RemoveAll(work)
+	if t.upload {
+		name := strings.TrimSpace(args["title"].(string))
+		if len(name) > 180 || strings.ContainsAny(name, "/\\\r\n") {
+			return toolResult("invalid document title", true)
+		}
+		path := filepath.Join(work, name+".txt")
+		if err = os.WriteFile(path, []byte(args["content"].(string)), 0600); err != nil {
+			return toolResult("cannot prepare document", true)
+		}
+		args = M{"doc_type": "doc", "file_name": name + ".txt", "file_path": path}
+	}
+	payload, e := json.Marshal(args)
+	if e != nil || len(payload) > 120*1024 {
+		return toolResult("arguments exceed limit", true)
+	}
+	argv := append(append([]string{}, t.path...), "--json", string(payload))
+	// Limit filesystem access of returned paths to a brand-new working directory.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, argv...)
+	cmd.Dir = work
+	buf := new(capBuffer)
+	cmd.Stdout = buf
+	cmd.Stderr = io.Discard
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return toolResult("WeCom CLI timed out; write operations are not retried", true)
+	}
+	if buf.overflow {
+		return toolResult("WeCom CLI response exceeds 2 MiB", true)
+	}
+	output := bytes.TrimSpace(buf.Bytes())
+	var object M
+	objectErr := json.Unmarshal(output, &object)
+	if err != nil {
+		if objectErr == nil {
+			if failure, ok := object["error"].(map[string]any); ok {
+				// Send the stable code, but not diagnostic output that may carry request or credential data.
+				if code, ok := failure["code"].(float64); ok {
+					return toolResult(fmt.Sprintf("WeCom CLI error (code %.0f); check credentials and permissions", code), true)
+				}
+			}
+			if code, ok := object["errcode"].(float64); ok {
+				return toolResult(fmt.Sprintf("WeCom API error (code %.0f)", code), true)
+			}
+		}
+		return toolResult("WeCom CLI failed; check authorization, API permissions, and input", true)
+	}
+	if !json.Valid(output) {
+		return toolResult("unexpected non-JSON CLI response", true)
+	}
+	if objectErr == nil && object != nil {
+		if code, ok := object["errcode"].(float64); ok && code != 0 {
+			return toolResult(fmt.Sprintf("WeCom API error (code %.0f)", code), true)
+		}
+		if _, ok := object["error"]; ok {
+			return toolResult("WeCom CLI returned an error", true)
+		}
+		if f, ok := object["file_path"].(string); ok {
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(work, f)
+			}
+			f = filepath.Clean(f)
+			real, e := filepath.EvalSymlinks(f)
+			if e != nil || !strings.HasPrefix(real, work+string(os.PathSeparator)) {
+				return toolResult("CLI returned a file outside the disposable working directory", true)
+			}
+			info, e := os.Stat(real)
+			if e != nil || !info.Mode().IsRegular() || info.Size() > maxOutput {
+				return toolResult("CLI returned an unreadable or oversized file", true)
+			}
+			b, e := os.ReadFile(real)
+			if e != nil || len(b) > maxOutput {
+				return toolResult("cannot read CLI output file", true)
+			}
+			delete(object, "file_path")
+			object["content"] = string(b)
+			output, _ = json.Marshal(object)
+			if len(output) > maxOutput {
+				return toolResult("encoded output exceeds 2 MiB", true)
+			}
+		}
+	}
+	return toolResult(string(output), false)
+}
+func respond(bin string, r request) (any, int, string) {
+	switch r.Method {
+	case "initialize":
+		var p struct{ ProtocolVersion string }
+		_ = json.Unmarshal(r.Params, &p)
+		v := p.ProtocolVersion
+		switch v {
+		case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+		default:
+			v = "2025-11-25"
+		}
+		return M{"protocolVersion": v, "capabilities": M{"tools": M{}}, "serverInfo": M{"name": "wecom-cli-mcp", "version": version}}, 0, ""
+	case "ping":
+		return M{}, 0, ""
+	case "tools/list":
+		names := []M{}
+		for _, name := range order {
+			t := tools[name]
+			if visible(t) {
+				names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": false, "idempotentHint": !t.write, "openWorldHint": true}})
+			}
+		}
+		return M{"tools": names}, 0, ""
+	case "tools/call":
+		var p struct {
+			Name      string
+			Arguments M
+		}
+		if json.Unmarshal(r.Params, &p) != nil {
+			return nil, -32602, "invalid tool parameters"
+		}
+		t, ok := tools[p.Name]
+		if !ok || !visible(t) {
+			return nil, -32602, "unknown or disabled tool"
+		}
+		return call(context.Background(), bin, t, p.Arguments), 0, ""
+	default:
+		return nil, -32601, "method not found"
+	}
+}
+func serve(bin string, in io.Reader, out io.Writer) error {
+	s := bufio.NewScanner(in)
+	s.Buffer(make([]byte, 65536), 512<<10)
+	w := json.NewEncoder(out)
+	for s.Scan() {
+		var r request
+		reply := M{"jsonrpc": "2.0", "id": nil}
+		if e := json.Unmarshal(s.Bytes(), &r); e != nil {
+			reply["error"] = M{"code": -32700, "message": "parse error"}
+		} else if r.JSONRPC != "2.0" || r.Method == "" {
+			reply["error"] = M{"code": -32600, "message": "invalid request"}
+		} else {
+			if len(r.ID) == 0 {
+				continue
+			}
+			reply["id"] = r.ID
+			res, code, msg := respond(bin, r)
+			if code != 0 {
+				reply["error"] = M{"code": code, "message": msg}
+			} else {
+				reply["result"] = res
+			}
+		}
+		if e := w.Encode(reply); e != nil {
+			return e
+		}
+	}
+	return s.Err()
+}
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(version)
+		return
+	}
+	if len(os.Args) != 1 {
+		fmt.Fprintln(os.Stderr, "Usage: wecom-cli-mcp [--version]")
+		os.Exit(2)
+	}
+	if e := serve("/usr/local/bin/wecom-cli", os.Stdin, os.Stdout); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}

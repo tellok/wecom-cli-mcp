@@ -1,0 +1,15 @@
+version: 2
+name: wecom-cli
+displayName: WeCom CLI MCP
+registry:
+  wecom-cli:
+    name: wecom-cli
+    title: WeCom CLI MCP
+    type: server
+    image: ghcr.io/tellok/wecom-cli-mcp:latest
+    description: Unofficial stdio adapter for the upstream WeCom CLI.
+    volumes:
+      - wecom-cli-mcp-data:/data
+    env:
+      - name: WECOM_MCP_ENABLE_WRITES
+        value: "0"

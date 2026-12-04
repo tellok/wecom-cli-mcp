@@ -1,0 +1,96 @@
+name: Publish WeCom CLI image
+on:
+  schedule:
+    - cron: '27 19 * * *'
+  workflow_dispatch:
+  repository_dispatch:
+    types: [wecom-cli-published]
+permissions:
+  contents: read
+concurrency:
+  group: wecom-release
+  cancel-in-progress: false
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.npm.outputs.version }}
+      publish: ${{ steps.npm.outputs.publish }}
+    steps:
+      - id: npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(curl -fsS --retry 3 https://registry.npmjs.org/@wecom/cli/latest | jq -er '
+            select(.name=="@wecom/cli" and .license=="MIT")
+            | .version as $v
+            | select(.optionalDependencies["@wecom/cli-linux-x64"]==$v and .optionalDependencies["@wecom/cli-linux-arm64"]==$v)
+            | $v')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
+          case "$status" in
+            200) echo 'publish=false' >> "$GITHUB_OUTPUT"; echo "Already published: v$version" ;;
+            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected GitHub status: $status"; exit 1 ;;
+          esac
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.publish == 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test native image
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$ARCH"
+          docker buildx build --load --platform "linux/$ARCH" --build-arg "WECOM_VERSION=$VERSION" -t "$image" .
+          python3 scripts/smoke.py "$image" "$VERSION"
+      - name: Push tested architecture
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "ghcr.io/${GITHUB_REPOSITORY,,}:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$ARCH"
+  release:
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Publish manifest and GitHub Release
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          staging="$image:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx imagetools create -t "$image:v$VERSION" -t "$image:$VERSION" -t "$image:latest" "$staging-amd64" "$staging-arm64"
+          docker buildx imagetools inspect "$image:v$VERSION" --raw > /tmp/manifest.json
+          jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' /tmp/manifest.json
+          sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:v$VERSION@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
+          gh release create "v$VERSION" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $VERSION" \
+            --notes "$(printf 'Packages official npm @wecom/cli %s. Image: `%s:v%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio smoke tests.' "$VERSION" "$image" "$VERSION")"
