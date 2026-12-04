@@ -92,5 +92,32 @@ jobs:
           docker buildx imagetools inspect "$image:v$VERSION" --raw > /tmp/manifest.json
           jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' /tmp/manifest.json
           sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:v$VERSION@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
+          printf 'Packages official npm @wecom/cli %s. Image: `%s:v%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests.\n' "$VERSION" "$image" "$VERSION" > /tmp/base-notes.md
+          upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
+          python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
           gh release create "v$VERSION" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $VERSION" \
-            --notes "$(printf 'Packages official npm @wecom/cli %s. Image: `%s:v%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio smoke tests.' "$VERSION" "$image" "$VERSION")"
+            --notes-file /tmp/release-notes.md
+  refresh-release-notes:
+    needs: resolve
+    if: needs.resolve.outputs.publish == 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fill a previously missing changelog without rebuilding
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --json body --jq .body > /tmp/current-notes.md
+          if grep -Fq '<!-- upstream-changelog:pending -->' /tmp/current-notes.md; then
+            upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
+            python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/current-notes.md --out /tmp/refreshed-notes.md --refresh
+            if ! cmp -s /tmp/current-notes.md /tmp/refreshed-notes.md; then
+              gh release edit "v$VERSION" --notes-file /tmp/refreshed-notes.md
+            fi
+          fi

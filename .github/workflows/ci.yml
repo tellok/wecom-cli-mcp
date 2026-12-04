@@ -14,3 +14,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test ./... && go vet ./...
+      - run: python3 -m unittest discover -s scripts
