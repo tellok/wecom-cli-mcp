@@ -24,7 +24,9 @@ docker run --rm --mount source=wecom-cli-mcp-data,target=/data \
 用企微扫终端中的二维码；有自有机器人时，也可以交互使用 `auth init --manual`。不要复制另一个宿主机的 keyring，也不要把 token 放进 catalog 或提交到 Git。命名卷保存凭证、加密密钥和缓存；拥有 Docker 管理权限的人应视同拥有卷内凭据。每个独立身份使用不同卷名，并同步修改 catalog。如果使用短期 Bearer，可以通过 Docker Gateway 的 secrets 机制注入 `WECOM_CLI_ACCESS_TOKEN`，过期需要自行更新。
 
 ```sh
-docker mcp gateway run --catalog "$PWD/wecom-cli.yaml" --servers wecom-cli --transport stdio
+mkdir -p "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs"
+cp ./wecom-cli.yaml "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs/wecom-cli.yaml"
+docker mcp gateway run --catalog wecom-cli.yaml --servers wecom-cli --transport stdio
 ```
 
 已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用两个写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。默认使用 stdio，不开端口。
@@ -48,6 +50,6 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 
 上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。
 
-支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。
+支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。[GitHub 公共仓库连续 60 天无活动时可能停用定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)，可在 Actions 界面重新启用。
 
 适配器 MIT；CLI 版权及 MIT 文本见 `UPSTREAM-LICENSE`，镜像亦包含上游 npm 包自带的许可证。
