@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '27 19 * * *'
   workflow_dispatch:
+    inputs:
+      adapter_revision:
+        description: "Optional adapter revision number for the same upstream CLI, e.g. 2"
+        required: false
+        type: string
   repository_dispatch:
     types: [wecom-cli-published]
 permissions:
@@ -15,11 +20,13 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.npm.outputs.version }}
+      release_tag: ${{ steps.npm.outputs.release_tag }}
       publish: ${{ steps.npm.outputs.publish }}
     steps:
       - id: npm
         env:
           GH_TOKEN: ${{ github.token }}
+          ADAPTER_REVISION: ${{ github.event.inputs.adapter_revision }}
         run: |
           set -euo pipefail
           version=$(curl -fsS --retry 3 https://registry.npmjs.org/@wecom/cli/latest | jq -er '
@@ -29,9 +36,15 @@ jobs:
             | $v')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
+          release_tag="v$version"
+          if [[ -n "$ADAPTER_REVISION" ]]; then
+            [[ "$ADAPTER_REVISION" =~ ^[1-9][0-9]{0,3}$ ]]
+            release_tag="$release_tag-mcp.$ADAPTER_REVISION"
+          fi
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
+          status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
           case "$status" in
-            200) echo 'publish=false' >> "$GITHUB_OUTPUT"; echo "Already published: v$version" ;;
+            200) echo 'publish=false' >> "$GITHUB_OUTPUT"; echo "Already published: $release_tag" ;;
             404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             *) echo "Unexpected GitHub status: $status"; exit 1 ;;
           esac
@@ -77,6 +90,7 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -88,14 +102,16 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           staging="$image:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker buildx imagetools create -t "$image:v$VERSION" -t "$image:$VERSION" -t "$image:latest" "$staging-amd64" "$staging-arm64"
-          docker buildx imagetools inspect "$image:v$VERSION" --raw > /tmp/manifest.json
+          tags=(-t "$image:$RELEASE_TAG" -t "$image:latest")
+          if [[ "$RELEASE_TAG" == "v$VERSION" ]]; then tags+=(-t "$image:$VERSION"); fi
+          docker buildx imagetools create "${tags[@]}" "$staging-amd64" "$staging-arm64"
+          docker buildx imagetools inspect "$image:$RELEASE_TAG" --raw > /tmp/manifest.json
           jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' /tmp/manifest.json
-          sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:v$VERSION@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
-          printf 'Packages official npm @wecom/cli %s. Image: `%s:v%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests.\n' "$VERSION" "$image" "$VERSION" > /tmp/base-notes.md
+          sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:$RELEASE_TAG@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
+          printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
           upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
           python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
-          gh release create "v$VERSION" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $VERSION" \
+          gh release create "$RELEASE_TAG" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $RELEASE_TAG" \
             --notes-file /tmp/release-notes.md
   refresh-release-notes:
     needs: resolve
@@ -105,6 +121,7 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
+      RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -113,11 +130,11 @@ jobs:
       - name: Fill a previously missing changelog without rebuilding
         run: |
           set -euo pipefail
-          gh release view "v$VERSION" --json body --jq .body > /tmp/current-notes.md
+          gh release view "$RELEASE_TAG" --json body --jq .body > /tmp/current-notes.md
           if grep -Fq '<!-- upstream-changelog:pending -->' /tmp/current-notes.md; then
             upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
             python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/current-notes.md --out /tmp/refreshed-notes.md --refresh
             if ! cmp -s /tmp/current-notes.md /tmp/refreshed-notes.md; then
-              gh release edit "v$VERSION" --notes-file /tmp/refreshed-notes.md
+              gh release edit "$RELEASE_TAG" --notes-file /tmp/refreshed-notes.md
             fi
           fi

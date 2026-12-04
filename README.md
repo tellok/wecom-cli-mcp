@@ -3,8 +3,10 @@
 非官方的 WeCom CLI → MCP 适配器。一个镜像提供 stdio 和 Streamable HTTP 两种入口。镜像最终层基于 `scratch`，包含静态 Go 适配器、npm 发布的官方 Linux CLI、CA 证书和许可证；运行镜像没有 shell、Node.js 或 Rust 工具链。
 
 - 镜像：`ghcr.io/tellok/wecom-cli-mcp:v<上游版本>`，Linux amd64 / arm64。
-- 默认工具：文档搜索、读取在线文档、通讯录搜索。管理员可显式增加追加文档和导入纯文本。
-- 不提供任意 CLI 命令、任意宿主机文件读写、授权管理、群消息或覆盖文档。返回文本与单次输入均有限额，不自动重试写操作。
+- 通用 MCP 入口按上游实时 schema 工作：`wecom_cli_schema_list` / `wecom_cli_schema_get` 列出或查询接口，`wecom_cli_call` 执行任一已发现的官方业务方法。不维护一份会过时的业务白名单。
+- 有独立的常用工具，例如发消息、新建、追加/覆盖编辑、文档搜索/读取和通讯录搜索。发消息先实时匹配近期会话；对外写操作不会自动重试。
+- `WECOM_MCP_ENABLE_WRITES=1` 显式启用写工具、通用方法调用和 helper。通用调用可能有删除等副作用；有最小权限要求时，由 Gateway 严格按工具名放行，**不要**放行通用调用或 helper。
+- 支持 schema 定义的 JSON 请求、dry-run、游标分页、限额内嵌文件和官方 helper。鉴权、缓存维护、超限文件与其他原生 CLI 参数仍可通过镜像中的官方程序本地使用，不用把登录/管理命令暴露给 MCP。
 - 企微授权、服务端权限与企业管理员审批正常生效。本适配器不绕过授权。官方预编译 CLI 保留其[数据收集行为](https://github.com/WecomTeam/wecom-cli/blob/main/docs/data-collection.md)。
 
 ## 接入 Docker MCP Gateway
@@ -29,7 +31,7 @@ cp ./wecom-cli.yaml "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs/wecom-cli.yaml
 docker mcp gateway run --catalog wecom-cli.yaml --servers wecom-cli --transport stdio
 ```
 
-已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用两个写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。默认使用 stdio，不开端口。
+已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。默认使用 stdio，不开端口。
 
 ## Streamable HTTP：`/mcp`
 
@@ -49,6 +51,8 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 ## 发布
 
 上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。Release 会镜像上游 CHANGELOG.md 中完全匹配的版本章节并附来源；缺失时保留标记，下次检查若已补上则只更新说明，不重建镜像。
+
+同一上游版本的适配器修订可在手动运行时传入 `adapter_revision`，发布为 `vX.Y.Z-mcp.N` 并更新 `latest`，不覆盖已发布的上游版本标签。以后上游发新版本仍使用原版本号。
 
 支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。[GitHub 公共仓库连续 60 天无活动时可能停用定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)，可在 Actions 界面重新启用。
 

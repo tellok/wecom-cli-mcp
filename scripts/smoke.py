@@ -17,9 +17,9 @@ for writes in ("0", "1"):
     result = [json.loads(line) for line in p.stdout.splitlines()]
     assert [r["id"] for r in result] == [1,2,3], result
     assert result[0]["result"]["serverInfo"]["version"] == version
-    expected = {"wecom_doc_search","wecom_doc_get","wecom_contact_search"}
+    expected = {"wecom_doc_search","wecom_doc_get","wecom_contact_search","wecom_cli_schema_list","wecom_cli_schema_get","wecom_cli_help"}
     if writes == "1":
-        expected |= {"wecom_doc_append","wecom_doc_import_text"}
+        expected |= {"wecom_doc_append","wecom_doc_import_text","wecom_doc_edit","wecom_message_send","wecom_cli_call","wecom_cli_helper_call"}
     assert {x["name"] for x in result[1]["result"]["tools"]} == expected
     assert result[2]["result"]["isError"] and "docid" in result[2]["result"]["content"][0]["text"]
 print("CLI version, stdio handshake, tool modes and argument rejection verified")
@@ -53,7 +53,7 @@ try:
             time.sleep(.2)
     assert query(req[0], token, 200)["result"]["serverInfo"]["version"] == version
     query(req[1], token, 202)
-    assert len(query(req[2],token,200)["result"]["tools"]) == 3
+    assert len(query(req[2],token,200)["result"]["tools"]) == 6
     print("Authenticated /mcp handshake, notification and tool discovery verified")
 finally:
     run("rm","-f",cid)

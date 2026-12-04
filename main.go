@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var version = "dev"
@@ -105,6 +107,14 @@ func validate(props M, required []string, args M) error {
 					return fmt.Errorf("invalid keyword: %s", k)
 				}
 			}
+		case "object":
+			if _, ok := v.(map[string]any); !ok {
+				return fmt.Errorf("expected object: %s", k)
+			}
+		case "boolean":
+			if _, ok := v.(bool); !ok {
+				return fmt.Errorf("expected boolean: %s", k)
+			}
 		case "integer":
 			n, ok := v.(float64)
 			if !ok || n < 1 || n > 50 || n != float64(int(n)) {
@@ -139,7 +149,10 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 		return toolResult("arguments exceed limit", true)
 	}
 	argv := append(append([]string{}, t.path...), "--json", string(payload))
-	// Limit filesystem access of returned paths to a brand-new working directory.
+	return runCLI(ctx, bin, work, argv, false)
+}
+
+func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv...)
@@ -147,7 +160,7 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 	buf := new(capBuffer)
 	cmd.Stdout = buf
 	cmd.Stderr = io.Discard
-	err = cmd.Run()
+	err := cmd.Run()
 	if ctx.Err() != nil {
 		return toolResult("WeCom CLI timed out; write operations are not retried", true)
 	}
@@ -172,7 +185,24 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 		return toolResult("WeCom CLI failed; check authorization, API permissions, and input", true)
 	}
 	if !json.Valid(output) {
-		return toolResult("unexpected non-JSON CLI response", true)
+		if textOK {
+			return toolResult(string(output), false)
+		}
+		var items []json.RawMessage
+		for _, line := range bytes.Split(output, []byte{'\n'}) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			if !json.Valid(line) {
+				return toolResult("unexpected non-JSON CLI response", true)
+			}
+			items = append(items, json.RawMessage(line))
+		}
+		if len(items) == 0 {
+			return toolResult("unexpected empty CLI response", true)
+		}
+		output, _ = json.Marshal(items)
 	}
 	if objectErr == nil && object != nil {
 		if code, ok := object["errcode"].(float64); ok && code != 0 {
@@ -187,7 +217,8 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 			}
 			f = filepath.Clean(f)
 			real, e := filepath.EvalSymlinks(f)
-			if e != nil || !strings.HasPrefix(real, work+string(os.PathSeparator)) {
+			root, rootErr := filepath.EvalSymlinks(work)
+			if e != nil || rootErr != nil || !strings.HasPrefix(real, root+string(os.PathSeparator)) {
 				return toolResult("CLI returned a file outside the disposable working directory", true)
 			}
 			info, e := os.Stat(real)
@@ -199,7 +230,11 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 				return toolResult("cannot read CLI output file", true)
 			}
 			delete(object, "file_path")
-			object["content"] = string(b)
+			if utf8.Valid(b) {
+				object["content"] = string(b)
+			} else {
+				object["content_base64"] = base64.StdEncoding.EncodeToString(b)
+			}
 			output, _ = json.Marshal(object)
 			if len(output) > maxOutput {
 				return toolResult("encoded output exceeds 2 MiB", true)
@@ -227,7 +262,7 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		for _, name := range order {
 			t := tools[name]
 			if visible(t) {
-				names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": false, "idempotentHint": !t.write, "openWorldHint": true}})
+				names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}})
 			}
 		}
 		return M{"tools": names}, 0, ""
@@ -242,6 +277,10 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		t, ok := tools[p.Name]
 		if !ok || !visible(t) {
 			return nil, -32602, "unknown or disabled tool"
+		}
+		switch p.Name {
+		case "wecom_doc_edit", "wecom_message_send", "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":
+			return special(ctx, bin, p.Name, t, p.Arguments), 0, ""
 		}
 		return call(ctx, bin, t, p.Arguments), 0, ""
 	default:
