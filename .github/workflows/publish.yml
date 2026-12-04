@@ -3,11 +3,6 @@ on:
   schedule:
     - cron: '27 19 * * *'
   workflow_dispatch:
-    inputs:
-      adapter_revision:
-        description: "Optional adapter revision number for the same upstream CLI, e.g. 2"
-        required: false
-        type: string
   repository_dispatch:
     types: [wecom-cli-published]
 permissions:
@@ -26,7 +21,6 @@ jobs:
       - id: npm
         env:
           GH_TOKEN: ${{ github.token }}
-          ADAPTER_REVISION: ${{ github.event.inputs.adapter_revision }}
         run: |
           set -euo pipefail
           version=$(curl -fsS --retry 3 https://registry.npmjs.org/@wecom/cli/latest | jq -er '
@@ -37,14 +31,18 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           release_tag="v$version"
-          if [[ -n "$ADAPTER_REVISION" ]]; then
-            [[ "$ADAPTER_REVISION" =~ ^[1-9][0-9]{0,3}$ ]]
-            release_tag="$release_tag-mcp.$ADAPTER_REVISION"
-          fi
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
           case "$status" in
-            200) echo 'publish=false' >> "$GITHUB_OUTPUT"; echo "Already published: $release_tag" ;;
+            200)
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+                jq -e '.immutable != true' /tmp/wecom-release-status.json >/dev/null
+                echo 'publish=true' >> "$GITHUB_OUTPUT"
+                echo "Manual rebuild: replacing $release_tag"
+              else
+                echo 'publish=false' >> "$GITHUB_OUTPUT"
+                echo "Already published: $release_tag"
+              fi ;;
             404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
             *) echo "Unexpected GitHub status: $status"; exit 1 ;;
           esac
@@ -63,25 +61,36 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build and smoke-test native image
+      - name: Build, smoke-test and push an untagged architecture by digest
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$ARCH"
-          docker buildx build --load --platform "linux/$ARCH" --build-arg "WECOM_VERSION=$VERSION" -t "$image" .
-          python3 scripts/smoke.py "$image" "$VERSION"
-      - name: Push tested architecture
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARCH: ${{ matrix.arch }}
-        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          local_tag="wecom-cli-mcp-smoke:$ARCH"
+          docker buildx create --driver docker-container --use --name wecom-release-builder
+          common=(--platform "linux/$ARCH" --build-arg "WECOM_VERSION=$VERSION"
+            --label "org.opencontainers.image.revision=$GITHUB_SHA"
+            --provenance=false --sbom=false)
+          docker buildx build "${common[@]}" --load -t "$local_tag" .
+          python3 scripts/smoke.py "$local_tag" "$VERSION"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "ghcr.io/${GITHUB_REPOSITORY,,}:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$ARCH"
+          docker buildx build "${common[@]}" \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file /tmp/wecom-digest.json .
+          mkdir -p /tmp/wecom-digests
+          jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' /tmp/wecom-digest.json > "/tmp/wecom-digests/$ARCH.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: digest-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: /tmp/wecom-digests/${{ matrix.arch }}.txt
+          retention-days: 1
+          if-no-files-found: error
   release:
     needs: [resolve, build]
     runs-on: ubuntu-24.04
@@ -93,26 +102,41 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: digest-*-${{ github.run_attempt }}
+          path: /tmp/published-digests
+          merge-multiple: true
       - name: Publish manifest and GitHub Release
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          staging="$image:build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          tags=(-t "$image:$RELEASE_TAG" -t "$image:latest")
-          if [[ "$RELEASE_TAG" == "v$VERSION" ]]; then tags+=(-t "$image:$VERSION"); fi
-          docker buildx imagetools create "${tags[@]}" "$staging-amd64" "$staging-arm64"
+          for arch in amd64 arm64; do
+            [[ "$(cat "/tmp/published-digests/$arch.txt")" =~ ^sha256:[0-9a-f]{64}$ ]]
+          done
+          docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:$VERSION" -t "$image:latest" \
+            "$image@$(cat /tmp/published-digests/amd64.txt)" "$image@$(cat /tmp/published-digests/arm64.txt)"
           docker buildx imagetools inspect "$image:$RELEASE_TAG" --raw > /tmp/manifest.json
           jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' /tmp/manifest.json
           sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:$RELEASE_TAG@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
           printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
           upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
           python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
-          gh release create "$RELEASE_TAG" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $RELEASE_TAG" \
-            --notes-file /tmp/release-notes.md
+          if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
+            if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" != "$GITHUB_SHA" ]]; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+                -f "sha=$GITHUB_SHA" -F force=true --silent
+            fi
+            gh release upload "$RELEASE_TAG" /tmp/wecom-cli.yaml --clobber
+            gh release edit "$RELEASE_TAG" --title "WeCom CLI $RELEASE_TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$RELEASE_TAG" /tmp/wecom-cli.yaml --target "$GITHUB_SHA" --title "WeCom CLI $RELEASE_TAG" \
+              --notes-file /tmp/release-notes.md
+          fi
   refresh-release-notes:
     needs: resolve
     if: needs.resolve.outputs.publish == 'false'
@@ -124,7 +148,7 @@ jobs:
       RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Fill a previously missing changelog without rebuilding
