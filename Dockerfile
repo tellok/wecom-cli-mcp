@@ -2,7 +2,7 @@
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS adapter
 ARG TARGETOS TARGETARCH WECOM_VERSION
 WORKDIR /src
-COPY go.mod main.go ./
+COPY go.mod main.go http.go ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=$WECOM_VERSION" -o /out/wecom-cli-mcp .
 
 FROM --platform=$BUILDPLATFORM alpine:3.23 AS upstream
@@ -25,6 +25,7 @@ COPY --from=upstream /out/wecom-cli /usr/local/bin/wecom-cli
 COPY --from=upstream --chown=65532:65532 /state /data
 COPY --from=upstream --chown=65532:65532 /scratch /tmp
 ENV HOME=/data WECOM_CLI_CONFIG_DIR=/data TMPDIR=/tmp SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+EXPOSE 8080
 USER 65532:65532
 WORKDIR /data
 ENTRYPOINT ["/usr/local/bin/wecom-cli-mcp"]

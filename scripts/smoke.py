@@ -23,3 +23,37 @@ for writes in ("0", "1"):
     assert {x["name"] for x in result[1]["result"]["tools"]} == expected
     assert result[2]["result"]["isError"] and "docid" in result[2]["result"]["content"][0]["text"]
 print("CLI version, stdio handshake, tool modes and argument rejection verified")
+
+import secrets
+import time
+import urllib.error
+import urllib.request
+token = secrets.token_hex(32)
+cid = run("run","--rm","-d","-p","127.0.0.1::8080","-e","WECOM_MCP_HTTP_TOKEN="+token,image,"--http").stdout.strip()
+try:
+    host = run("port",cid,"8080/tcp").stdout.strip()
+    def query(body, secret, expect):
+        headers = {"Content-Type":"application/json", "Accept":"application/json, text/event-stream"}
+        if secret:
+            headers["Authorization"] = "Bearer "+secret
+        request = urllib.request.Request("http://"+host+"/mcp", data=json.dumps(body).encode(), headers=headers)
+        try:
+            with urllib.request.urlopen(request,timeout=4) as response:
+                assert response.status == expect, response.status
+                return json.load(response) if expect == 200 else None
+        except urllib.error.HTTPError as err:
+            assert err.code == expect, err.code
+    for attempt in range(20):
+        try:
+            query(req[0], "", 401)
+            break
+        except urllib.error.URLError:
+            if attempt == 19:
+                raise
+            time.sleep(.2)
+    assert query(req[0], token, 200)["result"]["serverInfo"]["version"] == version
+    query(req[1], token, 202)
+    assert len(query(req[2],token,200)["result"]["tools"]) == 3
+    print("Authenticated /mcp handshake, notification and tool discovery verified")
+finally:
+    run("rm","-f",cid)

@@ -1,6 +1,6 @@
 # wecom-cli-mcp
 
-非官方的 WeCom CLI → MCP 适配器，可由 Docker MCP Gateway 按需启动。镜像最终层基于 `scratch`，包含静态 Go 适配器、npm 发布的官方 Linux CLI、CA 证书和许可证；运行镜像没有 shell、Node.js 或 Rust 工具链。
+非官方的 WeCom CLI → MCP 适配器。一个镜像提供 stdio 和 Streamable HTTP 两种入口。镜像最终层基于 `scratch`，包含静态 Go 适配器、npm 发布的官方 Linux CLI、CA 证书和许可证；运行镜像没有 shell、Node.js 或 Rust 工具链。
 
 - 镜像：`ghcr.io/tellok/wecom-cli-mcp:v<上游版本>`，Linux amd64 / arm64。
 - 默认工具：文档搜索、读取在线文档、通讯录搜索。管理员可显式增加追加文档和导入纯文本。
@@ -27,11 +27,26 @@ docker run --rm --mount source=wecom-cli-mcp-data,target=/data \
 docker mcp gateway run --catalog "$PWD/wecom-cli.yaml" --servers wecom-cli --transport stdio
 ```
 
-已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用两个写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。镜像使用 stdio，不是公开 HTTP 服务。
+已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用两个写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。默认使用 stdio，不开端口。
+
+## Streamable HTTP：`/mcp`
+
+同一个镜像传入 `--http` 即启用 Streamable HTTP。侦听 `PORT`（默认 8080），必须配置与企微凭据**不同**的 `WECOM_MCP_HTTP_TOKEN`（至少 32 字符，建议 `openssl rand -hex 32`）。通过 Docker/云平台 secret 传入，不提交到仓库。外部访问必须经 HTTPS；示例只绑定宿主机回环地址。
+
+```sh
+# 先把 WECOM_MCP_HTTP_TOKEN 安全地导出到当前 shell
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e WECOM_MCP_HTTP_TOKEN --mount source=wecom-cli-mcp-data,target=/data \
+  "$IMAGE" --http
+```
+
+支持无状态的 JSON POST；不需要 MCP session，不提供独立 SSE GET。客户端用 `Authorization: Bearer <token>`。浏览器 Origin 默认拒绝；需要跨域时可配置一个精确的 `WECOM_MCP_ALLOWED_ORIGIN`。在 OpenWrt Gateway 内可把它配成 `type: remote`，地址为 `https://<你的服务>/mcp`，通过 Gateway 的 secret 注入 Authorization。不要把 HTTP token 当作企微 token。
+
+Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭证卷必须持久化，或注入单独管理的 `WECOM_CLI_ACCESS_TOKEN`，否则实例回收后不会保留授权。服务不会自动部署到任何云。
 
 ## 发布
 
-上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本和 MCP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。
+上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。
 
 支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。
 

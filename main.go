@@ -208,7 +208,7 @@ func call(ctx context.Context, bin string, t tool, args M) M {
 	}
 	return toolResult(string(output), false)
 }
-func respond(bin string, r request) (any, int, string) {
+func respond(ctx context.Context, bin string, r request) (any, int, string) {
 	switch r.Method {
 	case "initialize":
 		var p struct{ ProtocolVersion string }
@@ -243,7 +243,7 @@ func respond(bin string, r request) (any, int, string) {
 		if !ok || !visible(t) {
 			return nil, -32602, "unknown or disabled tool"
 		}
-		return call(context.Background(), bin, t, p.Arguments), 0, ""
+		return call(ctx, bin, t, p.Arguments), 0, ""
 	default:
 		return nil, -32601, "method not found"
 	}
@@ -264,7 +264,7 @@ func serve(bin string, in io.Reader, out io.Writer) error {
 				continue
 			}
 			reply["id"] = r.ID
-			res, code, msg := respond(bin, r)
+			res, code, msg := respond(context.Background(), bin, r)
 			if code != 0 {
 				reply["error"] = M{"code": code, "message": msg}
 			} else {
@@ -282,8 +282,15 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--http" {
+		if e := runHTTP(); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: wecom-cli-mcp [--version]")
+		fmt.Fprintln(os.Stderr, "Usage: wecom-cli-mcp [--version|--http]")
 		os.Exit(2)
 	}
 	if e := serve("/usr/local/bin/wecom-cli", os.Stdin, os.Stdout); e != nil {
