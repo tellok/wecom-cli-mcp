@@ -26,8 +26,7 @@ printf '%s\n' "$5"`
 		t.Fatal(got)
 	}
 }
-func TestNoWritesByDefault(t *testing.T) {
-	t.Setenv("WECOM_MCP_ENABLE_WRITES", "")
+func TestAllToolsListedByDefault(t *testing.T) {
 	input := `{"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":42,"method":"tools/list"}
 {"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"wecom_doc_append","arguments":{}}}`
@@ -35,7 +34,7 @@ func TestNoWritesByDefault(t *testing.T) {
 	if err := serve("no-executable", strings.NewReader(input), out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out.String(), "wecom_doc_append") || strings.Count(out.String(), "\n") != 2 || !strings.Contains(out.String(), "-32602") {
+	if !strings.Contains(out.String(), "wecom_doc_append") || !strings.Contains(out.String(), "wecom_cli_call") || strings.Count(out.String(), "\n") != 2 || !strings.Contains(out.String(), "missing field: docid") {
 		t.Fatal(out.String())
 	}
 }

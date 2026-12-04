@@ -5,7 +5,7 @@
 - 镜像：`ghcr.io/tellok/wecom-cli-mcp:v<上游版本>`，Linux amd64 / arm64。
 - 通用 MCP 入口按上游实时 schema 工作：`wecom_cli_schema_list` / `wecom_cli_schema_get` 列出或查询接口，`wecom_cli_call` 执行任一已发现的官方业务方法。不维护一份会过时的业务白名单。
 - 有独立的常用工具，例如发消息、新建、追加/覆盖编辑、文档搜索/读取和通讯录搜索。发消息先实时匹配近期会话；对外写操作不会自动重试。
-- `WECOM_MCP_ENABLE_WRITES=1` 显式启用写工具、通用方法调用和 helper。通用调用可能有删除等副作用；有最小权限要求时，由 Gateway 严格按工具名放行，**不要**放行通用调用或 helper。
+- 镜像默认注册全部工具（包括写操作、通用调用和 helper），不提供镜像侧写入开关。注册不等于获得企微授权。需要最小权限时，由 Gateway 严格按工具名放行，**不要**放行通用调用或 helper。
 - 支持 schema 定义的 JSON 请求、dry-run、游标分页、限额内嵌文件和官方 helper。鉴权、缓存维护、超限文件与其他原生 CLI 参数仍可通过镜像中的官方程序本地使用，不用把登录/管理命令暴露给 MCP。
 - 企微授权、服务端权限与企业管理员审批正常生效。本适配器不绕过授权。官方预编译 CLI 保留其[数据收集行为](https://github.com/WecomTeam/wecom-cli/blob/main/docs/data-collection.md)。
 
@@ -31,7 +31,7 @@ cp ./wecom-cli.yaml "${DOCKER_CONFIG:-$HOME/.docker}/mcp/catalogs/wecom-cli.yaml
 docker mcp gateway run --catalog wecom-cli.yaml --servers wecom-cli --transport stdio
 ```
 
-已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。若要启用写工具，在自己的 catalog 将 `WECOM_MCP_ENABLE_WRITES` 设为 `"1"` 后重新加载；只对可信 Agent 开放。默认使用 stdio，不开端口。
+已有自管 Gateway 则添加 catalog 和 server，复用该实例，不需要给适配器开放端口。确认客户端发起 `tools/list` 后再执行有权限的只读调用。生产环境先给 Gateway 配置允许的工具名单；未经筛选的镜像只对可信 Agent 开放。默认使用 stdio，不开端口。
 
 ## Streamable HTTP：`/mcp`
 

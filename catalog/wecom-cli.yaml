@@ -10,6 +10,3 @@ registry:
     description: Unofficial stdio adapter for the upstream WeCom CLI.
     volumes:
       - wecom-cli-mcp-data:/data
-    env:
-      - name: WECOM_MCP_ENABLE_WRITES
-        value: "0"

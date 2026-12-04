@@ -66,7 +66,6 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 	_, err := b.Buffer.Write(p)
 	return n, err
 }
-func visible(t tool) bool { return !t.write || os.Getenv("WECOM_MCP_ENABLE_WRITES") == "1" }
 func toolResult(msg string, isError bool) M {
 	return M{"content": []M{{"type": "text", "text": msg}}, "isError": isError}
 }
@@ -261,9 +260,7 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		names := []M{}
 		for _, name := range order {
 			t := tools[name]
-			if visible(t) {
-				names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}})
-			}
+			names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}})
 		}
 		return M{"tools": names}, 0, ""
 	case "tools/call":
@@ -275,8 +272,8 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			return nil, -32602, "invalid tool parameters"
 		}
 		t, ok := tools[p.Name]
-		if !ok || !visible(t) {
-			return nil, -32602, "unknown or disabled tool"
+		if !ok {
+			return nil, -32602, "unknown tool"
 		}
 		switch p.Name {
 		case "wecom_doc_edit", "wecom_message_send", "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":

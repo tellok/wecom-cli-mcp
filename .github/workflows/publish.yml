@@ -87,9 +87,10 @@ jobs:
           jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' /tmp/wecom-digest.json > "/tmp/wecom-digests/$ARCH.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: digest-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: digest-${{ matrix.arch }}
+          overwrite: true
           path: /tmp/wecom-digests/${{ matrix.arch }}.txt
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
   release:
     needs: [resolve, build]
@@ -107,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: digest-*-${{ github.run_attempt }}
+          pattern: digest-*
           path: /tmp/published-digests
           merge-multiple: true
       - name: Publish manifest and GitHub Release
