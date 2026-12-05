@@ -31,6 +31,7 @@ assert [r["id"] for r in result] == [1,2,3,5,6,7,8,9], [r["id"] for r in result]
 assert result[0]["result"]["serverInfo"]["version"] == version
 catalog = {x["name"]: x for x in result[1]["result"]["tools"]}
 assert expected <= catalog.keys()
+assert catalog["wecom_get_skill_guide"]["description"].startswith("CALL THIS FIRST:"), "missing read-first guide cue"
 assert all("wecom_get_skill_guide" in t["description"] for n, t in catalog.items() if n != "wecom_get_skill_guide")
 assert "wecomcli-message/SKILL.md" in catalog["wecom_message_send"]["description"]
 assert "io.modelcontextprotocol/skills" in result[0]["result"]["capabilities"]["extensions"]

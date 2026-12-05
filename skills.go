@@ -176,7 +176,7 @@ func (p *skillPack) guideTool() M {
 		names = append(names, entry.Frontmatter["name"].(string))
 	}
 	return M{"name": guideName,
-		"description": "List bundled official WeCom CLI skills without arguments, or read a skill's SKILL.md (or one of its reference files) by name. For agents with native Skills over MCP, prefer activating via skills/list and skills/get. This tool only returns documentation and does not execute scripts, activate skills, or call WeCom.",
+		"description": "CALL THIS FIRST: Before the first WeCom CLI business tool call for a task, read the relevant official guide if you have not already loaded it through native MCP Skills. Pass the skill named by the business tool, such as wecomcli-message or wecomcli-doc. If you do not know the skill name, call with no arguments to list skills, then call again with the chosen skill. Omit file to read SKILL.md, then read only the referenced text files relevant to the task. This read-only tool does not execute scripts, activate skills, or call WeCom.",
 		"inputSchema": M{"type": "object", "additionalProperties": false, "properties": M{
 			"skill": M{"type": "string", "enum": names, "description": "Official skill name; omit to list bundled skill names."},
 			"file":  M{"type": "string", "maxLength": 512, "description": "Exact bundled relative path. Default: SKILL.md."}}},
