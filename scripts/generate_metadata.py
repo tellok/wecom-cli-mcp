@@ -77,10 +77,11 @@ def build(binary, version, directory):
         response = normalize(schema["response"], defs)
         # The transport rewrites CLI-local file paths into inline content. Do
         # not advertise the original business response as that wire contract.
+        response_json = json.dumps(response, ensure_ascii=False)
         rewrites_response = any(
-            flag in json.dumps([request, response], ensure_ascii=False)
-            for flag in ('"x-wecom-octet-stream"', '"x-wecom-file-save"')
-        ) or '"file_path"' in json.dumps(response, ensure_ascii=False)
+            marker in response_json
+            for marker in ('"x-wecom-octet-stream"', '"x-wecom-file-save"', '"file_path"')
+        )
         return {
             "method": method,
             "description": schema.get("description") or summaries[method].get("description"),

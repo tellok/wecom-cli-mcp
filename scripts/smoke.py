@@ -76,7 +76,7 @@ try:
         try:
             query(req[0], "", 401)
             break
-        except urllib.error.URLError:
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
             if attempt == 19:
                 raise
             time.sleep(.2)
