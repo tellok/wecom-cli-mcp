@@ -86,8 +86,10 @@ jobs:
           mkdir -p /tmp/wecom-digests
           container_id=$(docker create "$local_tag")
           docker cp "$container_id:/usr/local/share/wecom-methods.json" /tmp/wecom-methods.json
+          docker cp "$container_id:/usr/local/share/wecom-skills.json" /tmp/wecom-skills.json
           docker rm "$container_id"
           sha256sum /tmp/wecom-methods.json | cut -d' ' -f1 > "/tmp/wecom-digests/$ARCH.metadata.sha256"
+          sha256sum /tmp/wecom-skills.json | cut -d' ' -f1 > "/tmp/wecom-digests/$ARCH.skills.sha256"
           jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' /tmp/wecom-digest.json > "/tmp/wecom-digests/$ARCH.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -124,12 +126,13 @@ jobs:
             [[ "$(cat "/tmp/published-digests/$arch.txt")" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
           cmp /tmp/published-digests/amd64.metadata.sha256 /tmp/published-digests/arm64.metadata.sha256
+          cmp /tmp/published-digests/amd64.skills.sha256 /tmp/published-digests/arm64.skills.sha256
           docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:$VERSION" -t "$image:latest" \
             "$image@$(cat /tmp/published-digests/amd64.txt)" "$image@$(cat /tmp/published-digests/arm64.txt)"
           docker buildx imagetools inspect "$image:$RELEASE_TAG" --raw > /tmp/manifest.json
           jq -e '[.manifests[].platform | select(.os=="linux") | .architecture] | sort == ["amd64","arm64"]' /tmp/manifest.json
           sed "s@ghcr.io/tellok/wecom-cli-mcp:latest@$image:$RELEASE_TAG@" catalog/wecom-cli.yaml > /tmp/wecom-cli.yaml
-          printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests and generated identical method metadata from the packaged CLI.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
+          printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests and generated identical method metadata and upstream skill bundles matched to the CLI release.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
           upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
           python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
           if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then

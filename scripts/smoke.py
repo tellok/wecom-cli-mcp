@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, subprocess, sys
+import hashlib, json, subprocess, sys
 image, version = sys.argv[1:]
 def run(*args):
     return subprocess.run(["docker", *args], check=True, text=True, capture_output=True)
@@ -11,15 +11,39 @@ req = [
     dict(jsonrpc="2.0", id=2, method="tools/list"),
     dict(jsonrpc="2.0", id=3, method="tools/call", params={"name":"wecom_doc_get","arguments":{}}),
 ]
-expected = {"wecom_doc_search","wecom_doc_get","wecom_contact_search","wecom_cli_schema_list","wecom_cli_schema_get","wecom_cli_help",
+def rpc(id, method, params=None):
+    return dict(jsonrpc="2.0", id=id, method=method, params=params or {})
+
+skill_uri = "skill://wecom-cli-mcp/wecomcli-message/SKILL.md"
+req += [
+    rpc(5, "skills/list"),
+    rpc(6, "skills/get", {"uri": skill_uri}),
+    rpc(7, "resources/read", {"uri": skill_uri}),
+    rpc(8, "tools/call", {"name": "wecom_get_skill_guide", "arguments": {"skill": "wecomcli-message"}}),
+    rpc(9, "resources/read", {"uri": "file:///etc/passwd"}),
+]
+expected = {"wecom_get_skill_guide","wecom_doc_search","wecom_doc_get","wecom_contact_search","wecom_cli_schema_list","wecom_cli_schema_get","wecom_cli_help",
             "wecom_doc_append","wecom_doc_import_text","wecom_doc_edit","wecom_message_send","wecom_cli_call","wecom_cli_helper_call"}
 p = subprocess.run(["docker","run","--rm","--network","none","-i",image],
                    text=True, input="".join(json.dumps(x)+"\n" for x in req), capture_output=True, check=True, timeout=30)
 result = [json.loads(line) for line in p.stdout.splitlines()]
-assert [r["id"] for r in result] == [1,2,3], result
+assert [r["id"] for r in result] == [1,2,3,5,6,7,8,9], [r["id"] for r in result]
 assert result[0]["result"]["serverInfo"]["version"] == version
 catalog = {x["name"]: x for x in result[1]["result"]["tools"]}
 assert expected <= catalog.keys()
+assert all("wecom_get_skill_guide" in t["description"] for n, t in catalog.items() if n != "wecom_get_skill_guide")
+assert "wecomcli-message/SKILL.md" in catalog["wecom_message_send"]["description"]
+assert "io.modelcontextprotocol/skills" in result[0]["result"]["capabilities"]["extensions"]
+skills = {s["uri"]: s for s in result[3]["result"]["skills"]}
+for name in ("wecomcli-shared", "wecomcli-doc", "wecomcli-message"):
+    assert f"skill://wecom-cli-mcp/{name}/SKILL.md" in skills, name
+entry = result[4]["result"]["skill"]
+assert entry == skills[skill_uri]
+raw = result[5]["result"]["contents"][0]["text"].encode()
+smd = next(f for f in entry["resources"] if f["uri"] == skill_uri)
+assert smd["size"] == len(raw) and smd["digest"] == "sha256:" + hashlib.sha256(raw).hexdigest()
+assert result[6]["result"]["content"][0]["text"].encode() == raw
+assert result[7]["error"]["code"] == -32602
 import tempfile
 from pathlib import Path
 with tempfile.TemporaryDirectory() as work:
@@ -38,7 +62,7 @@ upstream = {generated_name(m["method"]): m for m in snapshot["methods"]}
 assert upstream and set(catalog) - expected == set(upstream)
 for name, original in upstream.items():
     if original.get("description"):
-        assert catalog[name].get("description") == original["description"], name
+        assert catalog[name].get("description").startswith(original["description"] + "\n\n"), name
 example_name = generated_name("doc.contents.append")
 example = catalog[example_name]
 official_example = upstream[example_name]
@@ -83,6 +107,10 @@ try:
     assert query(req[0], token, 200)["result"]["serverInfo"]["version"] == version
     query(req[1], token, 202)
     assert {x["name"]: x for x in query(req[2],token,200)["result"]["tools"]} == catalog
+    assert query(req[3], "", 401) is None
+    assert query(req[3], token, 200)["result"] == result[3]["result"]
+    assert query(req[4], token, 200)["result"] == result[4]["result"]
+    assert query(req[5], token, 200)["result"] == result[5]["result"]
     print("Authenticated /mcp handshake, notification and tool discovery verified")
 finally:
     run("rm","-f",cid)

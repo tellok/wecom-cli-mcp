@@ -73,3 +73,11 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 表格和幻灯片方法）只保留真实描述和无字段类型承诺的请求对象，不推测 schema。
 适配器会转为内联文本或 Base64 的下载响应不声称符合原生 file-path 响应 schema。
 本功能不会更改自管 Gateway 的工具白名单；已有白名单下，新增的方法默认不会出现在客户端。
+
+### Official WeCom CLI skills over MCP
+
+Release images bundle the official `skills/` tree from the exact [WeComTeam/wecom-cli](https://github.com/WecomTeam/wecom-cli) release commit for the packaged npm CLI version (MIT; notice in `/licenses/wecom-cli-LICENSE`). For example, npm `1.3.4` uses the upstream release commit [`f9b2815`](https://github.com/WecomTeam/wecom-cli/commit/f9b28151dc8d42f703db624fc9b26723c3c93fc5). The build verifies the commit subject, upstream package version, and license; a future version without a unique matching release commit fails closed rather than taking skill content from branch HEAD. Both image architectures must produce the same skill bundle.
+
+The adapter advertises the [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) `io.modelcontextprotocol/skills` extension and supports `skills/list`, `skills/get`, and `resources/read` on both transports. The manifest includes each file's original-byte SHA-256 and size and the original skill frontmatter. Each business tool points to the appropriate official skill and asks the agent to read it before use.
+
+For tool-only clients, following [ha-mcp's guide pattern](https://github.com/homeassistant-ai/ha-mcp), call `wecom_get_skill_guide` with no arguments to list the skills, with `{"skill":"wecomcli-message"}` for that skill's `SKILL.md`, or with `{"skill":"wecomcli-doc","file":"references/doc-create.md"}` for a supporting file. This is a read-only documentation fallback, not native activation. It cannot execute skill files, grant permissions, or read arbitrary paths. With a Gateway tool allowlist, explicitly allow this guide tool if your client needs the fallback; adding it does not expose more WeCom operations.

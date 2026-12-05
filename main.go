@@ -253,7 +253,16 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		default:
 			v = "2025-11-25"
 		}
-		return M{"protocolVersion": v, "capabilities": M{"tools": M{}}, "serverInfo": M{"name": "wecom-cli-mcp", "version": version}}, 0, ""
+		caps := M{"tools": M{}}
+		result := M{"protocolVersion": v, "capabilities": caps, "serverInfo": M{"name": "wecom-cli-mcp", "version": version}}
+		if activeSkills != nil {
+			caps["resources"] = M{}
+			caps["extensions"] = M{skillsExtension: M{}}
+			result["instructions"] = "Use the matching official WeCom CLI skill before calling a tool; discover via skills/list or wecom_get_skill_guide."
+		}
+		return result, 0, ""
+	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
+		return activeSkills.rpc(r)
 	case "ping":
 		return M{}, 0, ""
 	case "tools/list":
@@ -266,7 +275,7 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			}
 			names = append(names, entry)
 		}
-		return M{"tools": append(names, generatedList...)}, 0, ""
+		return M{"tools": activeSkills.guideDescriptions(append(names, generatedList...))}, 0, ""
 	case "tools/call":
 		var p struct {
 			Name      string
@@ -274,6 +283,9 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		}
 		if json.Unmarshal(r.Params, &p) != nil {
 			return nil, -32602, "invalid tool parameters"
+		}
+		if p.Name == guideName && activeSkills != nil {
+			return activeSkills.guide(p.Arguments), 0, ""
 		}
 		t, ok := tools[p.Name]
 		if gen, found := generatedMethods[p.Name]; !ok && found {
@@ -321,6 +333,17 @@ func serve(bin string, in io.Reader, out io.Writer) error {
 	return s.Err()
 }
 func main() {
+	if file := os.Getenv("WECOM_MCP_SKILLS"); file != "" {
+		in, err := os.Open(file)
+		if err == nil {
+			activeSkills, err = parseSkillPack(in, version)
+			in.Close()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "invalid generated WeCom skill pack:", err)
+			os.Exit(1)
+		}
+	}
 	if path := os.Getenv("WECOM_MCP_METADATA"); path != "" {
 		if err := loadMetadata(path, version); err != nil {
 			fmt.Fprintln(os.Stderr, "invalid generated WeCom metadata:", err)
