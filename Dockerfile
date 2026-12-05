@@ -17,7 +17,7 @@ RUN apk add --no-cache ca-certificates python3
 ARG WECOM_VERSION
 COPY --from=upstream /out/wecom-cli /usr/local/bin/wecom-cli
 COPY scripts/generate_metadata.py /generate_metadata.py
-RUN --network=none python3 /generate_metadata.py --cli /usr/local/bin/wecom-cli --version "$WECOM_VERSION" --output /wecom-methods.json
+RUN python3 /generate_metadata.py --cli /usr/local/bin/wecom-cli --version "$WECOM_VERSION" --output /wecom-methods.json
 
 FROM scratch
 ARG WECOM_VERSION

@@ -20,23 +20,32 @@ assert [r["id"] for r in result] == [1,2,3], result
 assert result[0]["result"]["serverInfo"]["version"] == version
 catalog = {x["name"]: x for x in result[1]["result"]["tools"]}
 assert expected <= catalog.keys()
-official = json.loads(run("run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/wecom-cli", image, "schema", "list").stdout)
+import tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as work:
+    cid = run("create", image).stdout.strip()
+    try:
+        local_file = Path(work, "schema.json")
+        run("cp", cid + ":/usr/local/share/wecom-methods.json", str(local_file))
+        snapshot = json.loads(local_file.read_text(encoding="utf-8"))
+    finally:
+        run("rm", "-f", cid)
+assert snapshot["version"] == version
 from re import sub
 def generated_name(path):
     return "wecom_method_" + sub(r"[.\-]", "_", path)
-upstream = {generated_name(m["name"]): m for service in official for m in service["methods"]}
+upstream = {generated_name(m["method"]): m for m in snapshot["methods"]}
 assert upstream and set(catalog) - expected == set(upstream)
 for name, original in upstream.items():
     if original.get("description"):
-        assert catalog[name].get("description"), name
+        assert catalog[name].get("description") == original["description"], name
 example_name = generated_name("doc.contents.append")
 example = catalog[example_name]
-official_example = json.loads(run("run", "--rm", "--network", "none", "--entrypoint", "/usr/local/bin/wecom-cli", image, "schema", "get", "doc.contents.append").stdout)
-request_name = official_example["request"]["$ref"]
-response_name = official_example["response"]["$ref"]
-assert example["description"] == official_example["description"]
-assert example["inputSchema"]["$defs"][request_name] == official_example["schemas"][request_name]
-assert example["outputSchema"]["$defs"][response_name] == official_example["schemas"][response_name]
+official_example = upstream[example_name]
+request_name = official_example["request"]["$ref"].split("/")[-1]
+response_name = official_example["response"]["$ref"].split("/")[-1]
+assert example["inputSchema"]["$defs"][request_name] == official_example["request"]["$defs"][request_name]
+assert example["outputSchema"]["$defs"][response_name] == official_example["response"]["$defs"][response_name]
 assert all("outputSchema" in catalog[name] for name in ("wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit"))
 invalid = dict(jsonrpc="2.0", id=4, method="tools/call", params={"name":example_name,"arguments":{"arguments":{"docid":42}}})
 checked = subprocess.run(["docker","run","--rm","--network","none","-i",image], text=True, input=json.dumps(invalid)+"\n", capture_output=True, check=True, timeout=30)

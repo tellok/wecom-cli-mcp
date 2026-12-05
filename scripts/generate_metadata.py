@@ -43,7 +43,13 @@ def normalize(root, definitions):
 
 
 def build(binary, version, directory):
-    env = dict(os.environ, HOME=directory, WECOM_CLI_CONFIG_DIR=directory, XDG_CACHE_HOME=directory)
+    # Keep public HTTPS/proxy settings, but never inherit login state or tokens.
+    public_env = (
+        "PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+    )
+    env = {key: os.environ[key] for key in public_env if key in os.environ}
+    env.update(HOME=directory, WECOM_CLI_CONFIG_DIR=directory, XDG_CACHE_HOME=directory)
     executable = str(Path(binary).resolve())
 
     def invoke(*args):
