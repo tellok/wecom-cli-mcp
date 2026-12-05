@@ -48,3 +48,17 @@ func TestBridgeRejectsHostedPathsAndAdmin(t *testing.T) {
 		t.Fatalf("got %v / %v", got, e)
 	}
 }
+
+func TestGenericCallPrefersAvailableDedicatedTools(t *testing.T) {
+	desc := tools["wecom_cli_call"].desc
+	for _, name := range []string{"wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit"} {
+		if _, exists := tools[name]; !exists || !strings.Contains(desc, name) {
+			t.Fatalf("missing typed preference for %s: %s", name, desc)
+		}
+	}
+	for _, name := range []string{"wecom_doc_get", "wecom_doc_search"} {
+		if strings.Contains(desc, name) {
+			t.Fatalf("generic help promises a tool filtered at the gateway: %s", name)
+		}
+	}
+}

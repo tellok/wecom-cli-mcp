@@ -33,6 +33,14 @@ catalog = {x["name"]: x for x in result[1]["result"]["tools"]}
 assert expected <= catalog.keys()
 assert catalog["wecom_get_skill_guide"]["description"].startswith("CALL THIS FIRST:"), "missing read-first guide cue"
 assert all("wecom_get_skill_guide" in t["description"] for n, t in catalog.items() if n != "wecom_get_skill_guide")
+fallback_desc = catalog["wecom_cli_call"]["description"]
+assert all(name in catalog and name in fallback_desc for name in (
+    "wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit"
+)), fallback_desc
+assert all(name not in fallback_desc for name in (
+    "wecom_doc_get", "wecom_doc_search"
+)), fallback_desc
+assert "wecom_get_skill_guide" in fallback_desc and len(fallback_desc.encode("utf-8")) <= 1000, fallback_desc
 assert "wecomcli-message/SKILL.md" in catalog["wecom_message_send"]["description"]
 assert "io.modelcontextprotocol/skills" in result[0]["result"]["capabilities"]["extensions"]
 skills = {s["uri"]: s for s in result[3]["result"]["skills"]}
