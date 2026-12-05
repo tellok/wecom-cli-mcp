@@ -107,10 +107,12 @@ try:
     assert query(req[0], token, 200)["result"]["serverInfo"]["version"] == version
     query(req[1], token, 202)
     assert {x["name"]: x for x in query(req[2],token,200)["result"]["tools"]} == catalog
-    assert query(req[3], "", 401) is None
-    assert query(req[3], token, 200)["result"] == result[3]["result"]
-    assert query(req[4], token, 200)["result"] == result[4]["result"]
-    assert query(req[5], token, 200)["result"] == result[5]["result"]
+    requests = {r["id"]: r for r in req if "id" in r}
+    responses = {r["id"]: r for r in result}
+    assert query(requests[5], "", 401) is None
+    for request_id in (5, 6, 7):
+        assert query(requests[request_id], token, 200)["result"] == responses[request_id]["result"]
+
     print("Authenticated /mcp handshake, notification and tool discovery verified")
 finally:
     run("rm","-f",cid)
