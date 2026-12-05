@@ -260,9 +260,13 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		names := []M{}
 		for _, name := range order {
 			t := tools[name]
-			names = append(names, M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}})
+			entry := M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}}
+			if alias, ok := aliasSchemas[name]; ok {
+				entry["outputSchema"] = alias.listing["outputSchema"]
+			}
+			names = append(names, entry)
 		}
-		return M{"tools": names}, 0, ""
+		return M{"tools": append(names, generatedList...)}, 0, ""
 	case "tools/call":
 		var p struct {
 			Name      string
@@ -272,14 +276,17 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			return nil, -32602, "invalid tool parameters"
 		}
 		t, ok := tools[p.Name]
+		if gen, found := generatedMethods[p.Name]; !ok && found {
+			return gen.call(ctx, bin, p.Arguments), 0, ""
+		}
 		if !ok {
 			return nil, -32602, "unknown tool"
 		}
 		switch p.Name {
 		case "wecom_doc_edit", "wecom_message_send", "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":
-			return special(ctx, bin, p.Name, t, p.Arguments), 0, ""
+			return structuredResponse(special(ctx, bin, p.Name, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
 		}
-		return call(ctx, bin, t, p.Arguments), 0, ""
+		return structuredResponse(call(ctx, bin, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
 	default:
 		return nil, -32601, "method not found"
 	}
@@ -314,6 +321,12 @@ func serve(bin string, in io.Reader, out io.Writer) error {
 	return s.Err()
 }
 func main() {
+	if path := os.Getenv("WECOM_MCP_METADATA"); path != "" {
+		if err := loadMetadata(path, version); err != nil {
+			fmt.Fprintln(os.Stderr, "invalid generated WeCom metadata:", err)
+			os.Exit(1)
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(version)
 		return

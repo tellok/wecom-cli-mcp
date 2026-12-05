@@ -57,3 +57,19 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。[GitHub 公共仓库连续 60 天无活动时可能停用定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)，可在 Actions 界面重新启用。
 
 适配器 MIT；CLI 版权及 MIT 文本见 `UPSTREAM-LICENSE`，镜像亦包含上游 npm 包自带的许可证。
+
+
+## 上游工具定义与类型
+
+镜像构建时，流水线在无凭证、无网络的环境里，从即将打包的同版本官方 CLI 执行
+`schema list` 和逐方法 `schema get`；构建每个架构时均重新生成，不维护 Agent 编写的方法表。
+原有 `wecom_*` 便捷工具和通用入口不变，另提供 `wecom_method_<点号换下划线的官方方法名>`。
+逐方法描述来自官方 CLI；提供的请求类型、必填字段、注释及值约束映射到
+`inputSchema.properties.arguments`，适配器按该 schema 校验后再执行。上传按原有方式传
+`files`，用 `@file:文件名` 引用。便捷工具仍按适配器自身的参数语义调用。
+
+上游提供且符合 MCP 业务对象格式的响应通过 `outputSchema` 声明，并在成功时同时返回
+`structuredContent` 和原有文本形式。遇到上游没有发布的字段定义（例如 v1.3.4 的部分
+表格和幻灯片方法）只保留真实描述和无字段类型承诺的请求对象，不推测 schema。
+适配器会转为内联文本或 Base64 的下载响应不声称符合原生 file-path 响应 schema。
+本功能不会更改自管 Gateway 的工具白名单；已有白名单下，新增的方法默认不会出现在客户端。
