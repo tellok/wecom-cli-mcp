@@ -23,7 +23,8 @@ req += [
     rpc(9, "resources/read", {"uri": "file:///etc/passwd"}),
 ]
 expected = {"wecom_get_skill_guide","wecom_doc_search","wecom_doc_get","wecom_contact_search","wecom_cli_schema_list","wecom_cli_schema_get","wecom_cli_help",
-            "wecom_doc_append","wecom_doc_import_text","wecom_doc_edit","wecom_message_send","wecom_cli_call","wecom_cli_helper_call"}
+            "wecom_doc_append","wecom_doc_import_text","wecom_doc_edit","wecom_message_send","wecom_cli_call","wecom_cli_helper_call",
+            "wecom_smartpage_pages_get","wecom_smartpage_pages_overwrite"}
 p = subprocess.run(["docker","run","--rm","--network","none","-i",image],
                    text=True, input="".join(json.dumps(x)+"\n" for x in req), capture_output=True, check=True, timeout=30)
 result = [json.loads(line) for line in p.stdout.splitlines()]
@@ -35,13 +36,20 @@ assert catalog["wecom_get_skill_guide"]["description"].startswith("CALL THIS FIR
 assert all("wecom_get_skill_guide" in t["description"] for n, t in catalog.items() if n != "wecom_get_skill_guide")
 fallback_desc = catalog["wecom_cli_call"]["description"]
 assert all(name in catalog and name in fallback_desc for name in (
-    "wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit"
+    "wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit",
+    "wecom_smartpage_pages_get", "wecom_smartpage_pages_overwrite",
 )), fallback_desc
 assert all(name not in fallback_desc for name in (
     "wecom_doc_get", "wecom_doc_search"
 )), fallback_desc
 assert "wecom_get_skill_guide" in fallback_desc and len(fallback_desc.encode("utf-8")) <= 1000, fallback_desc
 assert "wecomcli-message/SKILL.md" in catalog["wecom_message_send"]["description"]
+smartpage_get = catalog["wecom_smartpage_pages_get"]
+smartpage_overwrite = catalog["wecom_smartpage_pages_overwrite"]
+assert smartpage_get["annotations"]["readOnlyHint"]
+assert smartpage_overwrite["annotations"]["destructiveHint"]
+assert "outputSchema" in smartpage_overwrite
+assert all("wecomcli-smartpage/SKILL.md" in t["description"] for t in (smartpage_get, smartpage_overwrite))
 assert "io.modelcontextprotocol/skills" in result[0]["result"]["capabilities"]["extensions"]
 skills = {s["uri"]: s for s in result[3]["result"]["skills"]}
 for name in ("wecomcli-shared", "wecomcli-doc", "wecomcli-message"):

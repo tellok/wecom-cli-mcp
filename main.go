@@ -156,6 +156,9 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Dir = work
+	if len(argv) >= 3 && argv[0] == "smartpage" && argv[1] == "pages" && argv[2] == "get" {
+		cmd.Env = append(cmd.Environ(), "TMPDIR="+work)
+	}
 	buf := new(capBuffer)
 	cmd.Stdout = buf
 	cmd.Stderr = io.Discard
@@ -211,22 +214,9 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 			return toolResult("WeCom CLI returned an error", true)
 		}
 		if f, ok := object["file_path"].(string); ok {
-			if !filepath.IsAbs(f) {
-				f = filepath.Join(work, f)
-			}
-			f = filepath.Clean(f)
-			real, e := filepath.EvalSymlinks(f)
-			root, rootErr := filepath.EvalSymlinks(work)
-			if e != nil || rootErr != nil || !strings.HasPrefix(real, root+string(os.PathSeparator)) {
-				return toolResult("CLI returned a file outside the disposable working directory", true)
-			}
-			info, e := os.Stat(real)
-			if e != nil || !info.Mode().IsRegular() || info.Size() > maxOutput {
-				return toolResult("CLI returned an unreadable or oversized file", true)
-			}
-			b, e := os.ReadFile(real)
-			if e != nil || len(b) > maxOutput {
-				return toolResult("cannot read CLI output file", true)
+			b, err := readCLIOutputFile(work, f)
+			if err != nil {
+				return toolResult(err.Error(), true)
 			}
 			delete(object, "file_path")
 			if utf8.Valid(b) {
@@ -242,6 +232,26 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 	}
 	return toolResult(string(output), false)
 }
+func readCLIOutputFile(work, name string) ([]byte, error) {
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(work, name)
+	}
+	real, err := filepath.EvalSymlinks(filepath.Clean(name))
+	root, rootErr := filepath.EvalSymlinks(work)
+	if err != nil || rootErr != nil || !strings.HasPrefix(real, root+string(os.PathSeparator)) {
+		return nil, fmt.Errorf("CLI returned a file outside the disposable working directory")
+	}
+	info, err := os.Stat(real)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxOutput {
+		return nil, fmt.Errorf("CLI returned an unreadable or oversized file")
+	}
+	data, err := os.ReadFile(real)
+	if err != nil || len(data) > maxOutput {
+		return nil, fmt.Errorf("cannot read CLI output file")
+	}
+	return data, nil
+}
+
 func respond(ctx context.Context, bin string, r request) (any, int, string) {
 	switch r.Method {
 	case "initialize":
@@ -269,7 +279,7 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		names := []M{}
 		for _, name := range order {
 			t := tools[name]
-			entry := M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}}
+			entry := M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == smartpageOverwrite || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}}
 			if alias, ok := aliasSchemas[name]; ok {
 				entry["outputSchema"] = alias.listing["outputSchema"]
 			}
@@ -295,7 +305,7 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			return nil, -32602, "unknown tool"
 		}
 		switch p.Name {
-		case "wecom_doc_edit", "wecom_message_send", "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":
+		case "wecom_doc_edit", "wecom_message_send", smartpageGet, smartpageOverwrite, "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":
 			return structuredResponse(special(ctx, bin, p.Name, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
 		}
 		return structuredResponse(call(ctx, bin, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
