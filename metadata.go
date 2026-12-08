@@ -41,6 +41,7 @@ var aliasUpstream = map[string][]string{
 	"wecom_doc_edit":        {"doc.contents.append", "doc.contents.overwrite"},
 	"wecom_contact_search":  {"contact.users.search"},
 	"wecom_message_send":    {"message.aibot.send"},
+	smartpageOverwrite:      {"smartpage.pages.overwrite"},
 }
 
 type localSchemaOnly struct{}
