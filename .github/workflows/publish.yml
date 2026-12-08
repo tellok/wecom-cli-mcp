@@ -3,11 +3,6 @@ on:
   schedule:
     - cron: '27 19 * * *'
   workflow_dispatch:
-    inputs:
-      adapter_release_tag:
-        description: 'Adapter-only release tag, for example v1.3.4-mcp.3'
-        type: string
-        required: false
   repository_dispatch:
     types: [wecom-cli-published]
 permissions:
@@ -26,36 +21,20 @@ jobs:
       - id: npm
         env:
           GH_TOKEN: ${{ github.token }}
-          ADAPTER_RELEASE_TAG: ${{ inputs.adapter_release_tag }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          upstream_version=latest
-          if [[ -n "$ADAPTER_RELEASE_TAG" ]]; then
-            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
-            [[ "$ADAPTER_RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-mcp\.[1-9][0-9]*$ ]]
-            upstream_version="${BASH_REMATCH[1]}"
-          fi
-          version=$(curl -fsS --retry 3 "https://registry.npmjs.org/@wecom/cli/$upstream_version" | jq -er '
+          version=$(curl -fsS --retry 3 https://registry.npmjs.org/@wecom/cli/latest | jq -er '
             select(.name=="@wecom/cli" and .license=="MIT")
             | .version as $v
             | select(.optionalDependencies["@wecom/cli-linux-x64"]==$v and .optionalDependencies["@wecom/cli-linux-arm64"]==$v)
             | $v')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [[ -n "$ADAPTER_RELEASE_TAG" && "$version" != "$upstream_version" ]]; then
-            echo "::error::Resolved CLI version does not match the adapter release tag"
-            exit 1
-          fi
-          release_tag="${ADAPTER_RELEASE_TAG:-v$version}"
+          release_tag="v$version"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
           case "$status" in
             200)
-              if [[ -n "$ADAPTER_RELEASE_TAG" ]]; then
-                echo "::error::Adapter release $release_tag already exists"
-                exit 1
-              fi
               if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
                 jq -e '.immutable != true' /tmp/wecom-release-status.json >/dev/null
                 echo 'publish=true' >> "$GITHUB_OUTPUT"
@@ -89,7 +68,6 @@ jobs:
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
           ARCH: ${{ matrix.arch }}
-          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -99,9 +77,6 @@ jobs:
           common=(--platform "linux/$ARCH" --build-arg "WECOM_VERSION=$VERSION"
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
             --provenance=false --sbom=false)
-          if [[ "$RELEASE_TAG" != "v$VERSION" ]]; then
-            common+=(--label "org.opencontainers.image.version=${RELEASE_TAG#v}")
-          fi
           docker buildx build "${common[@]}" --load -t "$local_tag" .
           python3 scripts/smoke.py "$local_tag" "$VERSION"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -157,17 +132,9 @@ jobs:
           cmp /tmp/published-digests/amd64.skills.sha256 /tmp/published-digests/arm64.skills.sha256
           amd64_digest=$(cat /tmp/published-digests/amd64.txt)
           arm64_digest=$(cat /tmp/published-digests/arm64.txt)
-          tags=(-t "$image:$RELEASE_TAG")
           catalog_file=/tmp/wecom-cli.yaml
-          release_options=()
-          if [[ "$RELEASE_TAG" == "v$VERSION" ]]; then
-            tags+=(-t "$image:$VERSION" -t "$image:latest")
-          else
-            test -s "release-notes/$RELEASE_TAG.md"
-            catalog_file="/tmp/wecom-cli-$RELEASE_TAG.yaml"
-            release_options+=(--latest=false)
-          fi
-          docker buildx imagetools create "${tags[@]}" "$image@$amd64_digest" "$image@$arm64_digest"
+          docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:$VERSION" -t "$image:latest" \
+            "$image@$amd64_digest" "$image@$arm64_digest"
           docker buildx imagetools inspect "$image:$RELEASE_TAG" --format '{{json .Manifest}}' > /tmp/manifest.json
           jq -e --arg amd64 "$amd64_digest" --arg arm64 "$arm64_digest" '
             [.manifests[] | select(.platform.os=="linux") | {architecture: .platform.architecture, digest}]
@@ -177,7 +144,7 @@ jobs:
           pinned_image="$image@$digest"
           sed "s|ghcr.io/tellok/wecom-cli-mcp:latest|$pinned_image|" catalog/wecom-cli.yaml > "$catalog_file"
           printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests and generated identical method metadata and upstream skill bundles matched to the CLI release.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
-          if [[ "$RELEASE_TAG" != "v$VERSION" ]]; then
+          if [[ -f "release-notes/$RELEASE_TAG.md" ]]; then
             printf '\n' >> /tmp/base-notes.md
             cat "release-notes/$RELEASE_TAG.md" >> /tmp/base-notes.md
           fi
@@ -193,7 +160,6 @@ jobs:
           upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
           python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
           if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
-            [[ "$RELEASE_TAG" == "v$VERSION" ]]
             if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" != "$GITHUB_SHA" ]]; then
               gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
                 -f "sha=$GITHUB_SHA" -F force=true --silent
@@ -202,7 +168,7 @@ jobs:
             gh release edit "$RELEASE_TAG" --title "WeCom CLI $RELEASE_TAG" --notes-file /tmp/release-notes.md
           else
             gh release create "$RELEASE_TAG" "$catalog_file" --target "$GITHUB_SHA" --title "WeCom CLI $RELEASE_TAG" \
-              --notes-file /tmp/release-notes.md "${release_options[@]}"
+              --notes-file /tmp/release-notes.md
           fi
   refresh-release-notes:
     needs: resolve
