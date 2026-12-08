@@ -2,7 +2,7 @@
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS adapter
 ARG TARGETOS TARGETARCH WECOM_VERSION
 WORKDIR /src
-COPY go.mod go.sum main.go http.go bridge.go metadata.go skills.go ./
+COPY go.mod go.sum main.go http.go bridge.go cli_error.go metadata.go skills.go ./
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=$WECOM_VERSION" -o /out/wecom-cli-mcp .
 
 FROM --platform=$BUILDPLATFORM alpine:3.23 AS upstream

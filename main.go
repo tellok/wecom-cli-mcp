@@ -171,19 +171,20 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 	}
 	output := bytes.TrimSpace(buf.Bytes())
 	var object M
-	objectErr := json.Unmarshal(output, &object)
-	if err != nil {
-		if objectErr == nil {
-			if failure, ok := object["error"].(map[string]any); ok {
-				// Send the stable code, but not diagnostic output that may carry request or credential data.
-				if code, ok := failure["code"].(float64); ok {
-					return toolResult(fmt.Sprintf("WeCom CLI error (code %.0f); check credentials and permissions", code), true)
-				}
-			}
-			if code, ok := object["errcode"].(float64); ok {
-				return toolResult(fmt.Sprintf("WeCom API error (code %.0f)", code), true)
-			}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	decoder.UseNumber()
+	// A paginated command can emit successful pages before the CLI prints its error.
+	for {
+		var value any
+		if decoder.Decode(&value) != nil {
+			break
 		}
+		object, _ = value.(M)
+		if failure := wecomFailure(object); failure != nil {
+			return failure
+		}
+	}
+	if err != nil {
 		return toolResult("WeCom CLI failed; check authorization, API permissions, and input", true)
 	}
 	if !json.Valid(output) {
@@ -205,29 +206,20 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 			return toolResult("unexpected empty CLI response", true)
 		}
 		output, _ = json.Marshal(items)
-	}
-	if objectErr == nil && object != nil {
-		if code, ok := object["errcode"].(float64); ok && code != 0 {
-			return toolResult(fmt.Sprintf("WeCom API error (code %.0f)", code), true)
+	} else if f, ok := object["file_path"].(string); ok {
+		b, err := readCLIOutputFile(work, f)
+		if err != nil {
+			return toolResult(err.Error(), true)
 		}
-		if _, ok := object["error"]; ok {
-			return toolResult("WeCom CLI returned an error", true)
+		delete(object, "file_path")
+		if utf8.Valid(b) {
+			object["content"] = string(b)
+		} else {
+			object["content_base64"] = base64.StdEncoding.EncodeToString(b)
 		}
-		if f, ok := object["file_path"].(string); ok {
-			b, err := readCLIOutputFile(work, f)
-			if err != nil {
-				return toolResult(err.Error(), true)
-			}
-			delete(object, "file_path")
-			if utf8.Valid(b) {
-				object["content"] = string(b)
-			} else {
-				object["content_base64"] = base64.StdEncoding.EncodeToString(b)
-			}
-			output, _ = json.Marshal(object)
-			if len(output) > maxOutput {
-				return toolResult("encoded output exceeds 2 MiB", true)
-			}
+		output, _ = json.Marshal(object)
+		if len(output) > maxOutput {
+			return toolResult("encoded output exceeds 2 MiB", true)
 		}
 	}
 	return toolResult(string(output), false)
