@@ -52,7 +52,7 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 
 上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。Release 会镜像上游 CHANGELOG.md 中完全匹配的版本章节并附来源；缺失时保留标记，下次检查若已补上则只更新说明，不重建镜像。
 
-仓库和镜像都只使用上游版本号，不使用适配器修订后缀。手动运行发布工作流会重新构建当前上游版本，覆盖同名标签与 Release 附件；定时检查仍只在上游有新版本时构建。架构镜像按 digest 上传，不产生临时标签。
+适配器改动推送到 `main` 并通过 CI 后，工作流会自动重建当前稳定上游版本，更新同版本的 Release、附件和镜像标签。手动运行也可重建同版本。架构镜像按 digest 上传。
 
 支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。[GitHub 公共仓库连续 60 天无活动时可能停用定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)，可在 Actions 界面重新启用。
 

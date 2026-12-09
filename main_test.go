@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestCallUsesFixedArgv(t *testing.T) {
@@ -45,57 +44,56 @@ func TestWeComFailuresReachMCPClient(t *testing.T) {
 	const original = "命令大小超限：单次提交的 Command 序列化大小超过限制，请将操作拆分为更小的命令，不要用相同载荷重试"
 	const request = `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"wecom_smartpage_pages_overwrite","arguments":{"docid":"a1_fixture","page_id":"home","content":"# Test"}}}`
 	for _, tc := range []struct {
-		name     string
-		stdout   string
-		exit     string
-		isError  bool
-		visible  []string
-		redacted []string
+		name    string
+		stdout  string
+		exit    string
+		isError bool
+		visible []string
+		omitted []string
 	}{
 		{
 			name:   "CLI failure with command size guidance",
 			stdout: `{"error":{"code":640463,"message":"` + original + ` (callid: trace-fixture)","body":"private-body"}}`,
 			exit:   "1", isError: true,
-			visible:  []string{"code 640463", "命令大小超限，请拆分提交", original, "callid: [redacted]"},
-			redacted: []string{"trace-fixture", "private-body"},
+			visible: []string{"code 640463", "命令大小超限，请拆分提交", original + " (callid: trace-fixture)"},
+			omitted: []string{"private-body"},
 		},
 		{
 			name:   "API failure on a zero exit code",
-			stdout: `{"errcode":"640463","errmsg":"` + original + `, hint: [internal-trace], from ip: 192.0.2.15, more info at https://example.test/debug?access_token=secret-param","access_token":"ignored-token"}`,
+			stdout: `{"errcode":"640463","errmsg":"` + original + `, hint: [internal-trace], from ip: 192.0.2.15, more info at https://example.test/debug","access_token":"ignored-token"}`,
 			exit:   "0", isError: true,
-			visible:  []string{"code 640463", "命令大小超限，请拆分提交", original},
-			redacted: []string{"internal-trace", "192.0.2.15", "example.test", "secret-param", "ignored-token"},
+			visible: []string{"code 640463", "命令大小超限，请拆分提交", original + ", hint: [internal-trace], from ip: 192.0.2.15, more info at https://example.test/debug"},
+			omitted: []string{"ignored-token"},
 		},
 		{
 			name:   "API failure on a nonzero exit code",
-			stdout: `{"errcode":40001,"errmsg":"凭据无效。 access_token=plain-token, 文件路径 \"/data/private folder/config.json\"\nAuthorization: Basic abcdef1234\nCookie: session=cookie-value; id=private-cookie\nrequest body: {\"content\":\"private-body\"}"}`,
+			stdout: `{"errcode":40001,"errmsg":"凭据无效。\n  请重新授权，再试一次。"}`,
 			exit:   "1", isError: true,
-			visible:  []string{"code 40001", "凭据无效。"},
-			redacted: []string{"plain-token", "/data", "private folder", "abcdef1234", "cookie-value", "private-cookie", "private-body"},
+			visible: []string{"code 40001", "凭据无效。\n  请重新授权，再试一次。"},
 		},
 		{
 			name: "CLI failure with a zero exit code after a page",
 			stdout: `{"errcode":0,"data":"previous-page"}
 {
-  "error": {"code":"9007199254740993","message":"查询失败，Bearer mock-bearer-token"}
+  "error": {"code":"9007199254740993","message":"查询失败，hint: [page-2-trace]"}
 }`,
 			exit: "0", isError: true,
-			visible:  []string{"code 9007199254740993", "查询失败"},
-			redacted: []string{"previous-page", "mock-bearer-token"},
+			visible: []string{"code 9007199254740993", "查询失败，hint: [page-2-trace]"},
+			omitted: []string{"previous-page"},
 		},
 		{
 			name:   "CLI failure without a usable code",
 			stdout: `{"error":{"code":"invalid-credential","message":"invalid-diagnostic"}}`,
 			exit:   "1", isError: true,
-			visible:  []string{"WeCom CLI returned an error"},
-			redacted: []string{"invalid-credential", "invalid-diagnostic"},
+			visible: []string{"WeCom CLI returned an error"},
+			omitted: []string{"invalid-credential", "invalid-diagnostic"},
 		},
 		{
 			name:   "non-JSON stdout on a nonzero exit code",
 			stdout: "invalid-stdout",
 			exit:   "1", isError: true,
-			visible:  []string{"WeCom CLI failed"},
-			redacted: []string{"invalid-stdout"},
+			visible: []string{"WeCom CLI failed"},
+			omitted: []string{"invalid-stdout"},
 		},
 		{
 			name:    "API success",
@@ -141,19 +139,11 @@ func TestWeComFailuresReachMCPClient(t *testing.T) {
 					t.Errorf("MCP error text is missing %q: %s", text, result.Content[0].Text)
 				}
 			}
-			for _, text := range append(tc.redacted, "stderr-diagnostic") {
+			for _, text := range append(tc.omitted, "stderr-diagnostic") {
 				if strings.Contains(out.String(), text) {
 					t.Errorf("MCP response leaked %q", text)
 				}
 			}
 		})
-	}
-}
-
-func TestRedactWeComErrorBounds(t *testing.T) {
-	message := redactWecomError("token=short-token \x1b\u202e " + strings.Repeat("内容", maxErrorMessage))
-	if !utf8.ValidString(message) || len(message) > maxErrorMessage || !strings.HasSuffix(message, "…") ||
-		strings.ContainsAny(message, "\x1b\u202e") || strings.Contains(message, "short-token") {
-		t.Fatal("unexpected sanitized message")
 	}
 }

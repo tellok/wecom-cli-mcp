@@ -5,11 +5,17 @@ on:
   workflow_dispatch:
   repository_dispatch:
     types: [wecom-cli-published]
+  workflow_call:
+    inputs:
+      rebuild:
+        description: Replace the existing release for the same upstream version
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: wecom-release
-  cancel-in-progress: false
+  queue: max
 jobs:
   resolve:
     runs-on: ubuntu-24.04
@@ -17,10 +23,12 @@ jobs:
       version: ${{ steps.npm.outputs.version }}
       release_tag: ${{ steps.npm.outputs.release_tag }}
       publish: ${{ steps.npm.outputs.publish }}
+      previous_commit: ${{ steps.npm.outputs.previous_commit }}
     steps:
       - id: npm
         env:
           GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
         run: |
           set -euo pipefail
           version=$(curl -fsS --retry 3 https://registry.npmjs.org/@wecom/cli/latest | jq -er '
@@ -32,20 +40,48 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           release_tag="v$version"
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
-          status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' --header "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
+          status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
+          previous_commit=
           case "$status" in
             200)
-              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              publish=false
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$REBUILD" == true ]]; then
                 jq -e '.immutable != true' /tmp/wecom-release-status.json >/dev/null
-                echo 'publish=true' >> "$GITHUB_OUTPUT"
-                echo "Manual rebuild: replacing $release_tag"
-              else
-                echo 'publish=false' >> "$GITHUB_OUTPUT"
-                echo "Already published: $release_tag"
-              fi ;;
-            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
-            *) echo "Unexpected GitHub status: $status"; exit 1 ;;
+                previous_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$release_tag" \
+                  --jq '.object | select(.type == "commit") | .sha')
+                [[ "$previous_commit" =~ ^[0-9a-f]{40}$ ]]
+                publish=true
+              fi
+              ;;
+            404) publish=true ;;
+            *) echo "Could not check the downstream release (HTTP $status)" >&2; exit 1 ;;
           esac
+
+          # Keep older CI runs from replacing a newer adapter.
+          if [[ "$publish" == true && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            published_ref=$previous_commit
+            if [[ -z "$published_ref" ]]; then
+              published_ref=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq \
+                'first(.[] | select(.draft == false and .prerelease == false) | .tag_name) // empty')
+            fi
+            if [[ -n "$published_ref" ]]; then
+              relationship=$(gh api "repos/$GITHUB_REPOSITORY/compare/$published_ref...$GITHUB_SHA" --jq .status)
+              case "$relationship" in
+                ahead|identical) ;;
+                behind|diverged)
+                  echo "Skipping adapter $GITHUB_SHA ($relationship relative to $published_ref)"
+                  publish=false
+                  ;;
+                *) echo "Unexpected adapter comparison: $relationship" >&2; exit 1 ;;
+              esac
+            fi
+          fi
+          {
+            echo "publish=$publish"
+            echo "previous_commit=$previous_commit"
+          } >> "$GITHUB_OUTPUT"
   build:
     needs: resolve
     if: needs.resolve.outputs.publish == 'true'
@@ -110,6 +146,7 @@ jobs:
     env:
       VERSION: ${{ needs.resolve.outputs.version }}
       RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+      PREVIOUS_COMMIT: ${{ needs.resolve.outputs.previous_commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -142,8 +179,12 @@ jobs:
           ' /tmp/manifest.json
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' /tmp/manifest.json)
           pinned_image="$image@$digest"
+          for alias in "$VERSION" latest; do
+            [[ "$(docker buildx imagetools inspect "$image:$alias" --format '{{.Manifest.Digest}}')" == "$digest" ]]
+          done
           sed "s|ghcr.io/tellok/wecom-cli-mcp:latest|$pinned_image|" catalog/wecom-cli.yaml > "$catalog_file"
-          printf 'Packages official npm @wecom/cli %s. Image: `%s:%s` (linux/amd64 and linux/arm64). Both architectures passed native stdio and HTTP smoke tests and generated identical method metadata and upstream skill bundles matched to the CLI release.\n' "$VERSION" "$image" "$RELEASE_TAG" > /tmp/base-notes.md
+          grep -Fq "$pinned_image" "$catalog_file"
+          printf 'Packages official npm @wecom/cli %s for Linux amd64 and arm64. Both architectures passed native stdio and HTTP smoke tests and generated identical method metadata and upstream skill bundles matched to the CLI release.\n' "$VERSION" > /tmp/base-notes.md
           if [[ -f "release-notes/$RELEASE_TAG.md" ]]; then
             printf '\n' >> /tmp/base-notes.md
             cat "release-notes/$RELEASE_TAG.md" >> /tmp/base-notes.md
@@ -159,10 +200,11 @@ jobs:
           } >> /tmp/base-notes.md
           upstream_ref=$(gh api repos/WecomTeam/wecom-cli/commits/main --jq .sha) || upstream_ref=main
           python3 scripts/upstream_changelog.py "$VERSION" --ref "$upstream_ref" --base /tmp/base-notes.md --out /tmp/release-notes.md
-          if gh release view "$RELEASE_TAG" --json tagName >/dev/null 2>&1; then
-            if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" != "$GITHUB_SHA" ]]; then
-              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
-                -f "sha=$GITHUB_SHA" -F force=true --silent
+          if [[ -n "$PREVIOUS_COMMIT" ]]; then
+            if [[ "$PREVIOUS_COMMIT" != "$GITHUB_SHA" ]]; then
+              git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                push --force-with-lease="refs/tags/$RELEASE_TAG:$PREVIOUS_COMMIT" \
+                origin "$GITHUB_SHA:refs/tags/$RELEASE_TAG"
             fi
             gh release upload "$RELEASE_TAG" "$catalog_file" --clobber
             gh release edit "$RELEASE_TAG" --title "WeCom CLI $RELEASE_TAG" --notes-file /tmp/release-notes.md
@@ -172,7 +214,7 @@ jobs:
           fi
   refresh-release-notes:
     needs: resolve
-    if: needs.resolve.outputs.publish == 'false'
+    if: needs.resolve.outputs.publish == 'false' && github.event_name != 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
