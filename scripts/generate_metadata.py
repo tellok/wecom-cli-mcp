@@ -8,37 +8,71 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import quote, unquote
 
 METHOD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+")
 
 
+def pointer_targets(node, parts):
+    if not parts:
+        return [node]
+    key, *remaining = parts
+    if isinstance(node, list) and key.isdigit() and int(key) < len(node):
+        return pointer_targets(node[int(key)], remaining)
+    if isinstance(node, dict):
+        if key in node:
+            return pointer_targets(node[key], remaining)
+        # In 1.3.4 the sheet cell schemas moved fields under a oneOf branch
+        # while still emitting pointers to their previous positions.
+        return [
+            target
+            for branch in node.get("oneOf", [])
+            for target in pointer_targets(branch, parts)
+        ]
+    return []
+
+
 def normalize(root, definitions):
-    """Convert the CLI's bare refs into self-contained JSON Schema pointers."""
+    """Bundle named references and document-local pointers under $defs."""
     if root is None:
         return None
     reachable = {}
 
-    def rewrite(node):
+    def rewrite(node, document, name):
         if isinstance(node, list):
-            return [rewrite(entry) for entry in node]
+            return [rewrite(entry, document, name) for entry in node]
         if not isinstance(node, dict):
             return node
         result = {}
         for key, value in node.items():
             if key == "$ref":
-                if value not in definitions:
+                if value in definitions:
+                    target = definitions[value]
+                    target_document, target_name, definition_key = target, value, value
+                elif value == "#" or value.startswith("#/"):
+                    parts = (
+                        [part.replace("~1", "/").replace("~0", "~") for part in unquote(value[2:]).split("/")]
+                        if value != "#" else []
+                    )
+                    targets = pointer_targets(document, parts)
+                    if len(targets) != 1:
+                        raise ValueError(f"upstream reference {value!r} in {name or 'root'} resolved to {len(targets)} targets")
+                    target = targets[0]
+                    target_document, target_name, definition_key = document, name, name + value
+                else:
                     raise ValueError(f"unresolved upstream reference: {value!r}")
-                if value not in reachable:
-                    reachable[value] = None
-                    reachable[value] = rewrite(definitions[value])
-                result[key] = "#/$defs/" + value.replace("~", "~0").replace("/", "~1")
+                if definition_key not in reachable:
+                    reachable[definition_key] = None
+                    reachable[definition_key] = rewrite(target, target_document, target_name)
+                token = definition_key.replace("~", "~0").replace("/", "~1")
+                result[key] = "#/$defs/" + quote(token, safe="~")
             else:
-                result[key] = rewrite(value)
+                result[key] = rewrite(value, document, name)
         return result
 
-    rewritten = rewrite(root)
+    rewritten = rewrite(root, root, "")
     if reachable:
-        rewritten["$defs"] = reachable
+        rewritten["$defs"] = {**rewritten.get("$defs", {}), **reachable}
     return rewritten
 
 
@@ -73,8 +107,11 @@ def build(binary, version, directory):
         if schema["method"] != method:
             raise ValueError(f"upstream schema did not match {method}")
         defs = schema["schemas"]
-        request = normalize(schema["request"], defs)
-        response = normalize(schema["response"], defs)
+        try:
+            request = normalize(schema["request"], defs)
+            response = normalize(schema["response"], defs)
+        except ValueError as exc:
+            raise ValueError(f"{method}: {exc}") from exc
         # The transport rewrites CLI-local file paths into inline content. Do
         # not advertise the original business response as that wire contract.
         response_json = json.dumps(response, ensure_ascii=False)
