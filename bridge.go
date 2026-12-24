@@ -85,7 +85,10 @@ func pathFor(v string, helper bool) ([]string, error) {
 func temporary() (string, error) { return os.MkdirTemp("", "wecom-mcp-") }
 func addFiles(work string, args M) (map[string]string, error) {
 	mapped := map[string]string{}
-	incoming, _ := args["files"].(map[string]any)
+	incoming, valid := args["files"].(map[string]any)
+	if _, present := args["files"]; present && !valid {
+		return nil, fmt.Errorf("files must be an object")
+	}
 	if len(incoming) > 6 {
 		return nil, fmt.Errorf("at most 6 files")
 	}
@@ -212,9 +215,9 @@ func special(ctx context.Context, bin, name string, t tool, args M) M {
 		if e != nil {
 			return toolResult(e.Error(), true)
 		}
-		params, _ := args["arguments"].(map[string]any)
-		if params == nil {
-			params = M{}
+		params, e := businessPayload(method, args)
+		if e != nil {
+			return toolResult(e.Error(), true)
 		}
 		if _, e = inline(params, files, false, 0); e != nil {
 			return toolResult(e.Error(), true)

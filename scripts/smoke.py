@@ -90,11 +90,14 @@ example = catalog[example_name]
 official_example = upstream[example_name]
 request_name = official_example["request"]["$ref"].split("/")[-1]
 assert example["inputSchema"]["properties"]["arguments"] == official_example["request"]["$defs"][request_name]
-invalid = dict(jsonrpc="2.0", id=4, method="tools/call", params={"name":example_name,"arguments":{"arguments":{"docid":42}}})
+include = catalog[generated_name("sheet.cells.get")]["inputSchema"]["properties"]["arguments"]["properties"]["include"]
+scalar, array = include["anyOf"]
+assert "enum" not in array and array["items"] == scalar and {"style","formula"} <= set(scalar["enum"])
+invalid = dict(jsonrpc="2.0", id=4, method="tools/call", params={"name":example_name,"arguments":{"arguments":{"file_path":"/etc/passwd"}}})
 checked = subprocess.run(["docker","run","--rm","--network","none","-i",image], text=True, input=json.dumps(invalid)+"\n", capture_output=True, check=True, timeout=30)
-assert "official WeCom CLI input schema" in json.loads(checked.stdout)["result"]["content"][0]["text"]
+assert "local files must be supplied" in json.loads(checked.stdout)["result"]["content"][0]["text"]
 assert result[2]["result"]["isError"] and "docid" in result[2]["result"]["content"][0]["text"]
-print("CLI version, stdio handshake, full tool list and argument rejection verified")
+print("CLI version, stdio handshake, full tool list and local path rejection verified")
 
 import secrets
 import time

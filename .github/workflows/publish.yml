@@ -39,6 +39,10 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           release_tag="v$version"
+          # Keep the original 1.3.6 release and both of its image tags intact.
+          if [[ "$version" == 1.3.6 ]]; then
+            release_tag="v$version-mcp.1"
+          fi
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' \
             --header "Authorization: Bearer $GH_TOKEN" \
@@ -170,7 +174,7 @@ jobs:
           amd64_digest=$(cat /tmp/published-digests/amd64.txt)
           arm64_digest=$(cat /tmp/published-digests/arm64.txt)
           catalog_file=/tmp/wecom-cli.yaml
-          docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:$VERSION" -t "$image:latest" \
+          docker buildx imagetools create -t "$image:$RELEASE_TAG" -t "$image:${RELEASE_TAG#v}" -t "$image:latest" \
             "$image@$amd64_digest" "$image@$arm64_digest"
           docker buildx imagetools inspect "$image:$RELEASE_TAG" --format '{{json .Manifest}}' > /tmp/manifest.json
           jq -e --arg amd64 "$amd64_digest" --arg arm64 "$arm64_digest" '
@@ -179,7 +183,7 @@ jobs:
           ' /tmp/manifest.json
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' /tmp/manifest.json)
           pinned_image="$image@$digest"
-          for alias in "$VERSION" latest; do
+          for alias in "${RELEASE_TAG#v}" latest; do
             [[ "$(docker buildx imagetools inspect "$image:$alias" --format '{{.Manifest.Digest}}')" == "$digest" ]]
           done
           sed "s|ghcr.io/tellok/wecom-cli-mcp:latest|$pinned_image|" catalog/wecom-cli.yaml > "$catalog_file"

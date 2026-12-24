@@ -295,9 +295,9 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		}
 		switch p.Name {
 		case "wecom_doc_edit", "wecom_message_send", smartpageGet, smartpageOverwrite, "wecom_cli_schema_list", "wecom_cli_schema_get", "wecom_cli_help", "wecom_cli_call", "wecom_cli_helper_call":
-			return structuredResponse(special(ctx, bin, p.Name, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
+			return structuredResponse(special(ctx, bin, p.Name, t, p.Arguments)), 0, ""
 		}
-		return structuredResponse(call(ctx, bin, t, p.Arguments), aliasSchemas[p.Name].out), 0, ""
+		return structuredResponse(call(ctx, bin, t, p.Arguments)), 0, ""
 	default:
 		return nil, -32601, "method not found"
 	}

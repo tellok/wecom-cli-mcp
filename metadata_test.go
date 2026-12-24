@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,9 +8,9 @@ import (
 	"testing"
 )
 
-func TestGeneratedSchemaValidationAndStructuredResult(t *testing.T) {
-	oldList, oldMethods, oldAliases := generatedList, generatedMethods, aliasSchemas
-	t.Cleanup(func() { generatedList, generatedMethods, aliasSchemas = oldList, oldMethods, oldAliases })
+func TestGeneratedDiscoveryAndStructuredResult(t *testing.T) {
+	oldList, oldMethods := generatedList, generatedMethods
+	t.Cleanup(func() { generatedList, generatedMethods = oldList, oldMethods })
 	d := t.TempDir()
 	p := filepath.Join(d, "metadata.json")
 	if err := os.WriteFile(p, []byte(`{
@@ -41,20 +40,13 @@ func TestGeneratedSchemaValidationAndStructuredResult(t *testing.T) {
 	if generatedMethods["wecom_method_sheet_cells_set"].listing["outputSchema"] != nil {
 		t.Fatal("invented output schema")
 	}
-	invalid := method.call(context.Background(), "/not-executed", M{"arguments": M{"docid": float64(42)}})
-	if invalid["isError"] != true || toolText(invalid) != "arguments do not match the official WeCom CLI input schema; check required fields and types" {
-		t.Fatalf("unexpected validation result %v", invalid)
-	}
-	if aliasSchemas["wecom_doc_append"].out == nil || aliasSchemas["wecom_doc_edit"].out != nil {
-		t.Fatal("wrong alias coverage")
-	}
-	valid := structuredResponse(toolResult(`{"errcode":0}`, false), method.out)
+	valid := structuredResponse(toolResult(`{"errcode":0}`, false))
 	got := valid["structuredContent"].(M)
 	if got["errcode"] != json.Number("0") || toolText(valid) != `{"errcode":0}` {
 		t.Fatalf("structured and text results differ: %v", valid)
 	}
-	if bad := structuredResponse(toolResult(`{"errcode":"0"}`, false), method.out); bad["isError"] != true || bad["structuredContent"] != nil {
-		t.Fatalf("invalid response accepted: %v", bad)
+	if bad := structuredResponse(toolResult(`{"errcode":"0"}`, false)); bad["isError"] == true || bad["structuredContent"] == nil {
+		t.Fatalf("successful response rejected: %v", bad)
 	}
 }
 
@@ -74,10 +66,6 @@ func TestRecursiveDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	original, _ := json.Marshal(schema)
-	full, err := compileSchema(schema)
-	if err != nil {
-		t.Fatal(err)
-	}
 	listed := discoveryInput(schema)
 	encoded, _ := json.Marshal(listed)
 	again, _ := json.Marshal(discoveryInput(schema))
@@ -90,14 +78,5 @@ func TestRecursiveDiscovery(t *testing.T) {
 	item := props["formatters"].(M)["items"].(M)
 	if args["required"].([]any)[0] != "name" || props["name"].(M)["minLength"] != float64(2) || item["type"] != "object" || item["description"] != "local hint" || item["properties"] != nil || props["self"].(M)["properties"] != nil {
 		t.Fatalf("bad projection: %s", encoded)
-	}
-	nested := M{"name": "x"}
-	input := M{"arguments": M{"name": "ok", "formatters": []any{M{"property_formula": nested}}}}
-	if full.Validate(input) == nil {
-		t.Fatal("lost nested validation")
-	}
-	nested["name"] = "valid"
-	if err := full.Validate(input); err != nil {
-		t.Fatal(err)
 	}
 }

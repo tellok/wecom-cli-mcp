@@ -11,8 +11,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	js "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 type upstreamMethod struct {
@@ -26,43 +24,10 @@ type upstreamMethod struct {
 type generatedMethod struct {
 	metadata upstreamMethod
 	listing  M
-	in, out  *js.Schema
 }
 
 var generatedList []M
 var generatedMethods = map[string]generatedMethod{}
-var aliasSchemas = map[string]generatedMethod{}
-
-// These are adapter aliases, not separate upstream APIs. Their output
-// contracts are compiled from the same CLI methods the aliases invoke.
-var aliasUpstream = map[string][]string{
-	"wecom_doc_search":      {"doc.search"},
-	"wecom_doc_get":         {"doc.contents.get"},
-	"wecom_doc_append":      {"doc.contents.append"},
-	"wecom_doc_import_text": {"doc.import"},
-	"wecom_doc_edit":        {"doc.contents.append", "doc.contents.overwrite"},
-	"wecom_contact_search":  {"contact.users.search"},
-	"wecom_message_send":    {"message.aibot.send"},
-	smartpageOverwrite:      {"smartpage.pages.overwrite"},
-}
-
-type localSchemaOnly struct{}
-
-// Reject outbound resolution: all upstream references must be bundled.
-func (localSchemaOnly) Load(url string) (any, error) {
-	return nil, fmt.Errorf("unexpected external schema reference: %s", url)
-}
-
-func compileSchema(s M) (*js.Schema, error) {
-	const url = "https://schema.invalid/wecom.json"
-	c := js.NewCompiler()
-	c.DefaultDraft(js.Draft2020)
-	c.UseLoader(localSchemaOnly{})
-	if err := c.AddResource(url, s); err != nil {
-		return nil, err
-	}
-	return c.Compile(url)
-}
 
 // discoveryInput copies the wire schema for tools/list only. Expand the
 // request once, regardless of how many times a nested definition is used.
@@ -101,7 +66,8 @@ func discoveryInput(schema M) M {
 					continue
 				case "properties", "patternProperties", "dependentSchemas":
 					fields := M{}
-					for field, sub := range v.(M) {
+					children, _ := v.(M)
+					for field, sub := range children {
 						fields[field] = project(sub, expand)
 					}
 					out[k] = fields
@@ -117,6 +83,38 @@ func discoveryInput(schema M) M {
 		}
 	}
 	return project(schema, true).(M)
+}
+
+// The CLI expects an array but publishes an enum of strings on the
+// array itself. Keep the official hints on each item and accept shorthand.
+func describeInclude(input M) {
+	props, _ := input["properties"].(M)
+	args, _ := props["arguments"].(M)
+	fields, _ := args["properties"].(M)
+	include, _ := fields["include"].(M)
+	if include["type"] != "array" {
+		return
+	}
+	item, _ := include["items"].(M)
+	if item == nil {
+		item = M{"type": "string"}
+	}
+	if choices, ok := include["enum"].([]any); ok && len(choices) > 0 {
+		for _, choice := range choices {
+			if _, ok := choice.(string); !ok {
+				return
+			}
+		}
+		item = maps.Clone(item)
+		item["enum"] = choices
+		delete(include, "enum")
+	}
+	include["items"] = item
+	hint := M{"anyOf": []any{item, include}}
+	if desc, ok := include["description"]; ok {
+		hint["description"] = desc
+	}
+	fields["include"] = hint
 }
 
 func loadMetadata(path, wantVersion string) error {
@@ -164,77 +162,50 @@ func loadMetadata(path, wantVersion string) error {
 				"description": "Optional filename-to-Base64 map. Refer to staged inputs using @file:filename.",
 			},
 		}
-		entry := M{"name": name, "description": m.Description, "inputSchema": schema}
+		input := discoveryInput(schema)
+		if m.Method == "sheet.cells.get" {
+			describeInclude(input)
+		}
+		entry := M{"name": name, "description": m.Description, "inputSchema": input}
 		if m.Description == "" {
 			delete(entry, "description")
 		}
 		// Do not infer read/write hints from names. MCP defaults apply.
-		in, err := compileSchema(schema)
-		if err != nil {
-			return fmt.Errorf("%s request: %w", m.Method, err)
-		}
-		var out *js.Schema
-		if m.Response != nil && !m.RewritesResponse {
-			reply := M{"type": "object"}
-			for k, v := range m.Response {
-				reply[k] = v
-			}
-			out, err = compileSchema(reply)
-			if err != nil {
-				return fmt.Errorf("%s response: %w", m.Method, err)
-			}
-		}
-		entry["inputSchema"] = discoveryInput(schema)
-		next[name] = generatedMethod{m, entry, in, out}
+		next[name] = generatedMethod{metadata: m, listing: entry}
 		list = append(list, entry)
 	}
-	aliases := make(map[string]generatedMethod)
-	for alias, methods := range aliasUpstream {
-		reply := M{"type": "object"}
-		definitions := M{}
-		var alternatives []any
-		for _, method := range methods {
-			key := "wecom_method_" + strings.ReplaceAll(method, ".", "_")
-			origin, ok := next[key]
-			if !ok || origin.out == nil {
-				break
-			}
-			sub := M{}
-			for k, v := range origin.metadata.Response {
-				if k == "$defs" {
-					for n, def := range v.(map[string]any) {
-						definitions[n] = def
-					}
-				} else {
-					sub[k] = v
-				}
-			}
-			alternatives = append(alternatives, sub)
-		}
-		if len(alternatives) != len(methods) {
-			continue
-		}
-		if len(definitions) > 0 {
-			reply["$defs"] = definitions
-		}
-		reply["anyOf"] = alternatives
-		compiled, err := compileSchema(reply)
-		if err != nil {
-			return fmt.Errorf("%s response: %w", alias, err)
-		}
-		aliases[alias] = generatedMethod{out: compiled}
-	}
-	generatedMethods, generatedList, aliasSchemas = next, list, aliases
+	generatedMethods, generatedList = next, list
 	return nil
 }
 
-func (t generatedMethod) call(ctx context.Context, bin string, args M) M {
-	if args == nil {
-		args = M{}
+// Only the MCP envelope is adapter-owned. The CLI decides which
+// business fields and values it accepts.
+func businessPayload(method string, args M) (M, error) {
+	payload := M{}
+	if raw, ok := args["arguments"]; ok {
+		obj, ok := raw.(M)
+		if !ok {
+			return nil, errors.New("arguments must be an object")
+		}
+		payload = maps.Clone(obj)
 	}
-	if err := t.in.Validate(args); err != nil {
-		// Do not echo caller data in a validation error.
-		return toolResult("arguments do not match the official WeCom CLI input schema; check required fields and types", true)
+	if method == "sheet.cells.get" {
+		if value, ok := payload["include"].(string); ok {
+			payload["include"] = []any{value}
+		}
+	}
+	return payload, nil
+}
+
+func (t generatedMethod) call(ctx context.Context, bin string, args M) M {
+	for key := range args {
+		if key != "arguments" && key != "files" {
+			return toolResult("expected arguments and optional files", true)
+		}
+	}
+	payload, err := businessPayload(t.metadata.Method, args)
+	if err != nil {
+		return toolResult(err.Error(), true)
 	}
 	work, err := temporary()
 	if err != nil {
@@ -245,20 +216,16 @@ func (t generatedMethod) call(ctx context.Context, bin string, args M) M {
 	if err != nil {
 		return toolResult(err.Error(), true)
 	}
-	payload, _ := args["arguments"].(map[string]any)
-	if payload == nil {
-		payload = M{}
-	}
 	if _, err := inline(payload, files, false, 0); err != nil {
 		return toolResult(err.Error(), true)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	res := withJSON(ctx, bin, work, strings.Split(t.metadata.Method, "."), payload, nil)
-	return structuredResponse(res, t.out)
+	return structuredResponse(res)
 }
 
-func structuredResponse(res M, out *js.Schema) M {
+func structuredResponse(res M) M {
 	if res["isError"] == true {
 		return res
 	}
@@ -266,12 +233,7 @@ func structuredResponse(res M, out *js.Schema) M {
 	decoded := json.NewDecoder(bytes.NewBufferString(toolText(res)))
 	decoded.UseNumber()
 	if err := decoded.Decode(&value); err == nil && value != nil {
-		if out != nil && out.Validate(value) != nil {
-			return toolResult("WeCom CLI completed, but its response did not match the published schema. Do not retry a write on this basis.", true)
-		}
 		res["structuredContent"] = value
-	} else if out != nil {
-		return toolResult("WeCom CLI completed, but its response was not the declared JSON object. Do not retry a write on this basis.", true)
 	}
 	return res
 }

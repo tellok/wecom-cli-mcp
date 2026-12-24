@@ -52,6 +52,8 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 
 上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。Release 会镜像上游 CHANGELOG.md 中完全匹配的版本章节并附来源；缺失时保留标记，下次检查若已补上则只更新说明，不重建镜像。
 
+本次修订使用 `v1.3.6-mcp.1` 和 `1.3.6-mcp.1`，内置 CLI 仍为 `1.3.6`。原有 `v1.3.6` 和 `1.3.6` 标签保持不变。
+
 适配器改动推送到 `main` 并通过 CI 后，工作流会自动重建当前稳定上游版本，更新同版本的 Release、附件和镜像标签。手动运行也可重建同版本。架构镜像按 digest 上传。
 
 支持手动运行和带 GitHub 写入权限的 `repository_dispatch`（事件名 `wecom-cli-published`），但没有接入上游发布 webhook，因此默认不是实时触发。发送方不能指定包源或版本，工作流仍自行查 npm。CI 不连接企微账号。[GitHub 公共仓库连续 60 天无活动时可能停用定时任务](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)，可在 Actions 界面重新启用。
@@ -65,15 +67,16 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 `schema list` 和逐方法 `schema get`；构建每个架构时均从企微公开的发现服务重新生成，不维护 Agent 编写的方法表。
 原有 `wecom_*` 便捷工具和通用入口不变，另提供 `wecom_method_<点号换下划线的官方方法名>`。
 逐方法描述来自官方 CLI；提供的请求类型、必填字段、注释及值约束映射到
-`inputSchema.properties.arguments`，适配器按该 schema 校验后再执行。上传按原有方式传
+`inputSchema.properties.arguments`，这些定义用于工具发现。业务参数由官方 CLI 和服务端处理。上传按原有方式传
 `files`，用 `@file:文件名` 引用。便捷工具仍按适配器自身的参数语义调用。
 
 为兼容无法处理递归引用或大目录的客户端，`tools/list` 只展开一层请求引用，深层引用保留
 类型和说明，省略 `$defs`、`$ref` 和可选的 `outputSchema`。可通过 `wecom_cli_schema_get`
-查询完整定义。实际调用仍按完整的官方请求和响应定义校验，符合条件的成功响应同时返回
+查询完整定义。适配器不按上游 schema 拒绝请求或成功响应。成功的 JSON 对象同时返回
 `structuredContent` 和原有文本形式。遇到上游没有发布的字段定义（例如 v1.3.4 的部分
 表格和幻灯片方法）只保留真实描述和无字段类型承诺的请求对象，不推测 schema。
 适配器会转为内联文本或 Base64 的下载响应不声称符合原生 file-path 响应 schema。
+`sheet.cells.get` 的 `include` 支持 `"formula"` 和 `["formula","style"]` 等写法，专用工具和通用调用均将单个字符串转换成单元素数组。适配器仍检查工具参数外层、文件路径与大小，保留 CLI 及业务错误。
 本功能不会更改自管 Gateway 的工具白名单；已有白名单下，新增的方法默认不会出现在客户端。
 
 ### Official WeCom CLI skills over MCP
