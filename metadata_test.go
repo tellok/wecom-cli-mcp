@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +35,7 @@ func TestGeneratedSchemaValidationAndStructuredResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	method := generatedMethods["wecom_method_doc_contents_append"]
-	if method.listing["description"] != "original description" || method.listing["outputSchema"] == nil {
+	if method.listing["description"] != "original description" || method.listing["outputSchema"] != nil {
 		t.Fatalf("wrong generated listing: %v", method.listing)
 	}
 	if generatedMethods["wecom_method_sheet_cells_set"].listing["outputSchema"] != nil {
@@ -44,7 +45,7 @@ func TestGeneratedSchemaValidationAndStructuredResult(t *testing.T) {
 	if invalid["isError"] != true || toolText(invalid) != "arguments do not match the official WeCom CLI input schema; check required fields and types" {
 		t.Fatalf("unexpected validation result %v", invalid)
 	}
-	if aliasSchemas["wecom_doc_append"].listing["outputSchema"] == nil || aliasSchemas["wecom_doc_edit"].listing["outputSchema"] != nil {
+	if aliasSchemas["wecom_doc_append"].out == nil || aliasSchemas["wecom_doc_edit"].out != nil {
 		t.Fatal("wrong alias coverage")
 	}
 	valid := structuredResponse(toolResult(`{"errcode":0}`, false), method.out)
@@ -54,5 +55,49 @@ func TestGeneratedSchemaValidationAndStructuredResult(t *testing.T) {
 	}
 	if bad := structuredResponse(toolResult(`{"errcode":"0"}`, false), method.out); bad["isError"] != true || bad["structuredContent"] != nil {
 		t.Fatalf("invalid response accepted: %v", bad)
+	}
+}
+
+func TestRecursiveDiscovery(t *testing.T) {
+	var schema M
+	if err := json.Unmarshal([]byte(`{
+   "type":"object","properties":{"arguments":{"$ref":"#/$defs/Formula"}},
+   "$defs":{
+     "Formula":{"type":"object","required":["name"],"properties":{
+       "name":{"type":"string","minLength":2},
+       "formatters":{"type":"array","items":{"$ref":"#/$defs/F%23~1","description":"local hint"}},
+       "self":{"$ref":"#/$defs/Formula"}
+     }},
+     "F#/":{"type":"object","description":"formatter","properties":{"property_formula":{"$ref":"#/$defs/Formula"}}}
+   }
+ }`), &schema); err != nil {
+		t.Fatal(err)
+	}
+	original, _ := json.Marshal(schema)
+	full, err := compileSchema(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := discoveryInput(schema)
+	encoded, _ := json.Marshal(listed)
+	again, _ := json.Marshal(discoveryInput(schema))
+	after, _ := json.Marshal(schema)
+	if string(original) != string(after) || string(encoded) != string(again) || strings.Contains(string(encoded), `"$ref"`) || strings.Contains(string(encoded), `"$defs"`) {
+		t.Fatalf("unstable or recursive listing: %s", encoded)
+	}
+	args := listed["properties"].(M)["arguments"].(M)
+	props := args["properties"].(M)
+	item := props["formatters"].(M)["items"].(M)
+	if args["required"].([]any)[0] != "name" || props["name"].(M)["minLength"] != float64(2) || item["type"] != "object" || item["description"] != "local hint" || item["properties"] != nil || props["self"].(M)["properties"] != nil {
+		t.Fatalf("bad projection: %s", encoded)
+	}
+	nested := M{"name": "x"}
+	input := M{"arguments": M{"name": "ok", "formatters": []any{M{"property_formula": nested}}}}
+	if full.Validate(input) == nil {
+		t.Fatal("lost nested validation")
+	}
+	nested["name"] = "valid"
+	if err := full.Validate(input); err != nil {
+		t.Fatal(err)
 	}
 }

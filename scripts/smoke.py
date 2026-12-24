@@ -48,7 +48,12 @@ smartpage_get = catalog["wecom_smartpage_pages_get"]
 smartpage_overwrite = catalog["wecom_smartpage_pages_overwrite"]
 assert smartpage_get["annotations"]["readOnlyHint"]
 assert smartpage_overwrite["annotations"]["destructiveHint"]
-assert "outputSchema" in smartpage_overwrite
+assert len(catalog) == len(result[1]["result"]["tools"])
+for name, tool in catalog.items():
+    assert "outputSchema" not in tool, name
+    encoded = json.dumps(tool["inputSchema"])
+    assert '"$ref":' not in encoded and '"$defs":' not in encoded, name
+print(f"Discovery verified for {len(catalog)} tools, including {sum(n.startswith('wecom_method_sheet_') for n in catalog)} sheet methods")
 assert all("wecomcli-smartpage/SKILL.md" in t["description"] for t in (smartpage_get, smartpage_overwrite))
 assert "io.modelcontextprotocol/skills" in result[0]["result"]["capabilities"]["extensions"]
 skills = {s["uri"]: s for s in result[3]["result"]["skills"]}
@@ -84,10 +89,7 @@ example_name = generated_name("doc.contents.append")
 example = catalog[example_name]
 official_example = upstream[example_name]
 request_name = official_example["request"]["$ref"].split("/")[-1]
-response_name = official_example["response"]["$ref"].split("/")[-1]
-assert example["inputSchema"]["$defs"][request_name] == official_example["request"]["$defs"][request_name]
-assert example["outputSchema"]["$defs"][response_name] == official_example["response"]["$defs"][response_name]
-assert all("outputSchema" in catalog[name] for name in ("wecom_message_send", "wecom_doc_import_text", "wecom_doc_edit"))
+assert example["inputSchema"]["properties"]["arguments"] == official_example["request"]["$defs"][request_name]
 invalid = dict(jsonrpc="2.0", id=4, method="tools/call", params={"name":example_name,"arguments":{"arguments":{"docid":42}}})
 checked = subprocess.run(["docker","run","--rm","--network","none","-i",image], text=True, input=json.dumps(invalid)+"\n", capture_output=True, check=True, timeout=30)
 assert "official WeCom CLI input schema" in json.loads(checked.stdout)["result"]["content"][0]["text"]

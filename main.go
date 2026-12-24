@@ -272,9 +272,6 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		for _, name := range order {
 			t := tools[name]
 			entry := M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == smartpageOverwrite || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}}
-			if alias, ok := aliasSchemas[name]; ok {
-				entry["outputSchema"] = alias.listing["outputSchema"]
-			}
 			names = append(names, entry)
 		}
 		return M{"tools": activeSkills.guideDescriptions(append(names, generatedList...))}, 0, ""

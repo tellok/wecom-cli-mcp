@@ -68,7 +68,9 @@ Cloud Run 这类 HTTP 容器平台可把启动参数设为 `--http`；扫码凭�
 `inputSchema.properties.arguments`，适配器按该 schema 校验后再执行。上传按原有方式传
 `files`，用 `@file:文件名` 引用。便捷工具仍按适配器自身的参数语义调用。
 
-上游提供且符合 MCP 业务对象格式的响应通过 `outputSchema` 声明，并在成功时同时返回
+为兼容无法处理递归引用或大目录的客户端，`tools/list` 只展开一层请求引用，深层引用保留
+类型和说明，省略 `$defs`、`$ref` 和可选的 `outputSchema`。可通过 `wecom_cli_schema_get`
+查询完整定义。实际调用仍按完整的官方请求和响应定义校验，符合条件的成功响应同时返回
 `structuredContent` 和原有文本形式。遇到上游没有发布的字段定义（例如 v1.3.4 的部分
 表格和幻灯片方法）只保留真实描述和无字段类型承诺的请求对象，不推测 schema。
 适配器会转为内联文本或 Base64 的下载响应不声称符合原生 file-path 响应 schema。

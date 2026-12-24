@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -60,6 +62,61 @@ func compileSchema(s M) (*js.Schema, error) {
 		return nil, err
 	}
 	return c.Compile(url)
+}
+
+// discoveryInput copies the wire schema for tools/list only. Expand the
+// request once, regardless of how many times a nested definition is used.
+// Never traverse a reference from inside its target, even for acyclic graphs.
+func discoveryInput(schema M) M {
+	defs, _ := schema["$defs"].(M)
+	var project func(any, bool) any
+	project = func(value any, expand bool) any {
+		switch node := value.(type) {
+		case []any:
+			out := make([]any, len(node))
+			for i, v := range node {
+				out[i] = project(v, expand)
+			}
+			return out
+		case M:
+			out := M{}
+			if ref, ok := node["$ref"].(string); ok && strings.HasPrefix(ref, "#/$defs/") {
+				token, _ := url.PathUnescape(strings.TrimPrefix(ref, "#/$defs/"))
+				name := strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+				target, _ := defs[name].(M)
+				if expand {
+					maps.Copy(out, project(target, false).(M))
+				} else {
+					for _, key := range []string{"type", "description", "title"} {
+						if v, ok := target[key]; ok {
+							out[key] = v
+						}
+					}
+				}
+			}
+			// Inline constraints and field-specific descriptions take precedence.
+			for k, v := range node {
+				switch k {
+				case "$ref", "$defs":
+					continue
+				case "properties", "patternProperties", "dependentSchemas":
+					fields := M{}
+					for field, sub := range v.(M) {
+						fields[field] = project(sub, expand)
+					}
+					out[k] = fields
+				case "items", "additionalProperties", "oneOf", "anyOf", "allOf", "not", "if", "then", "else", "contains", "prefixItems", "propertyNames", "unevaluatedProperties", "unevaluatedItems":
+					out[k] = project(v, expand)
+				default:
+					out[k] = v
+				}
+			}
+			return out
+		default:
+			return value
+		}
+	}
+	return project(schema, true).(M)
 }
 
 func loadMetadata(path, wantVersion string) error {
@@ -126,8 +183,8 @@ func loadMetadata(path, wantVersion string) error {
 			if err != nil {
 				return fmt.Errorf("%s response: %w", m.Method, err)
 			}
-			entry["outputSchema"] = reply
 		}
+		entry["inputSchema"] = discoveryInput(schema)
 		next[name] = generatedMethod{m, entry, in, out}
 		list = append(list, entry)
 	}
@@ -165,7 +222,7 @@ func loadMetadata(path, wantVersion string) error {
 		if err != nil {
 			return fmt.Errorf("%s response: %w", alias, err)
 		}
-		aliases[alias] = generatedMethod{out: compiled, listing: M{"outputSchema": reply}}
+		aliases[alias] = generatedMethod{out: compiled}
 	}
 	generatedMethods, generatedList, aliasSchemas = next, list, aliases
 	return nil
