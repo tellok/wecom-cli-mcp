@@ -90,18 +90,24 @@ fi`
 		t.Fatal(err)
 	}
 	const send = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wecom_message_send","arguments":{"recipient":"group","content":"hello"}}}`
+	extra := map[string][]string{}
 	check := func(body string, status int, want string, tokens ...string) {
 		t.Helper()
 		r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+server)
 		r.Header.Set("Content-Type", "application/json")
+		for key, vals := range extra {
+			for _, v := range vals {
+				r.Header.Add(key, v)
+			}
+		}
 		for _, v := range tokens {
 			r.Header.Add(callerHeader, v)
 		}
 		w := httptest.NewRecorder()
 		m.ServeHTTP(w, r)
 		got := w.Body.String()
-		if w.Code != status || !strings.Contains(got, want) || strings.Contains(got, "fake-") || strings.Contains(got, server) {
+		if w.Code != status || !strings.Contains(got, want) || strings.Contains(got, "fake-") || strings.Contains(got, server) || strings.Contains(got, "test-secret") || strings.Contains(got, "bot-123") {
 			t.Fatalf("%d %s", w.Code, got)
 		}
 	}
@@ -139,6 +145,58 @@ fi`
 		if err := serve(bin, strings.NewReader(body), &out); err != nil || !strings.Contains(out.String(), want) {
 			t.Fatal(err, out.String())
 		}
+	}
+	status, reply := 200, `{"errcode":0,"token":"fake-token-a"}`
+	calls := mockBootstrap(t, &reply, &status)
+	for _, mode := range []string{"caller", "hybrid"} {
+		t.Setenv("WECOM_MCP_AUTH_MODE", mode)
+		m, err = newHTTP(bin, server, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra = map[string][]string{botIDHeader: {"bot-123"}, botSecretHeader: {"test-secret"}}
+		before := *calls
+		check(send, 200, "alpha")
+		if *calls != before+1 {
+			t.Fatal("must exchange once per multi-step tool call")
+		}
+		check(send, 400, "Expected", "fake-token-a")
+		extra[botIDHeader] = []string{"bot-123", "bot-123"}
+		check(send, 400, "Expected")
+		delete(extra, botIDHeader)
+		check(send, 400, "Expected")
+		extra[botIDHeader] = []string{"bot-123"}
+		extra[botSecretHeader] = []string{""}
+		check(send, 400, "Expected")
+		delete(extra, botSecretHeader)
+		check(send, 400, "Expected")
+		const pair = `"wecom-cli-mcp/bot-id":"bot-123","wecom-cli-mcp/bot-secret":"test-secret"`
+		body := func(meta string) string {
+			return strings.Replace(send, `"params":{`, `"params":{"_meta":{`+meta+`},`, 1)
+		}
+		check(body(pair), 400, "Expected")
+		extra = nil
+		check(body(pair), 400, "Expected", "fake-token-a")
+		if *calls != before+1 {
+			t.Fatal("invalid input reached bootstrap")
+		}
+		check(body(pair), 200, "alpha")
+		stdio := func(meta, want string) {
+			var out strings.Builder
+			if err := serve(bin, strings.NewReader(body(meta)), &out); err != nil || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "test-secret") || strings.Contains(out.String(), "fake-") {
+				t.Fatal("invalid stdio result")
+			}
+		}
+		stdio(pair, "alpha")
+		for _, bad := range []string{pair + `,"wecom-cli-mcp/access-token":"fake-token-a"`, pair + `,"wecom-cli-mcp/bot-id":"bot-123"`, `"wecom-cli-mcp/bot-id":"bot-123"`, `"wecom-cli-mcp/bot-secret":"test-secret"`, strings.Replace(pair, "test-secret", "", 1), strings.Replace(pair, `"bot-123"`, "null", 1)} {
+			stdio(bad, "Expected")
+			check(body(bad), 400, "Expected")
+		}
+		good := reply
+		reply = `{"errcode":1,"errmsg":"test-secret"}`
+		stdio(pair, "Expected")
+		check(body(pair), 400, "Expected")
+		reply = good
 	}
 	t.Setenv("WECOM_MCP_AUTH_MODE", "server")
 	m, err = newHTTP(bin, server, "")

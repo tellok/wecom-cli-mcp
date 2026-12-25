@@ -73,7 +73,7 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
 			headers := "Authorization, Content-Type, MCP-Protocol-Version"
 			if m.mode != "server" {
-				headers += ", " + callerHeader
+				headers += ", " + callerHeader + ", " + botIDHeader + ", " + botSecretHeader
 			}
 			w.Header().Set("Access-Control-Allow-Headers", headers)
 			w.WriteHeader(http.StatusNoContent)
@@ -126,8 +126,7 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	values := r.Header.Values(callerHeader)
-	if len(values) > 0 && m.mode == "server" {
+	if hasCredentials(r.Header) && m.mode == "server" {
 		http.Error(w, "Caller credentials disabled", http.StatusBadRequest)
 		return
 	}
@@ -141,7 +140,7 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, code, msg := respondWithAuth(r.Context(), m.mode, m.bin, req, values, m)
+	result, code, msg := respondWithAuth(r.Context(), m.mode, m.bin, req, r.Header, m)
 	if code == credentialError {
 		http.Error(w, msg, http.StatusBadRequest)
 		return

@@ -60,18 +60,24 @@ HTTP 和 stdio 均支持 `WECOM_MCP_AUTH_MODE`。工具说明标出当前模式�
 
 只有所有调用方都获准使用默认身份时才开启 `hybrid`，保留原授权卷。空值、无效令牌、过期或权限不足均不切换身份。仅允许特定机器人身份的入口应使用 `caller`。
 
-stdio 客户端在 `tools/call` 的 `params._meta["wecom-cli-mcp/access-token"]` 注入短期令牌。HTTP 也能接受该字段，和请求头二选一。务必验证中间网关透传且不记录该字段。可先通过网关发送空字符串并确认收到凭证错误，若字段被丢弃，停止接入，避免以默认身份执行。
+可信客户端为每个 `tools/call` 选择一行，并只用一种传输位置。HTTP 始终另带独立的 `Authorization: Bearer <MCP 服务访问密钥>`。stdio 使用 `params._meta`，HTTP 也可使用该对象代替企微请求头。
 
-HTTP 严格模式设置 `WECOM_MCP_AUTH_MODE=caller` 并保留 `WECOM_MCP_HTTP_TOKEN`。该模式无需挂载授权卷。由 Orca 等可信后端根据当前会话或自动化任务绑定的机器人选择凭证，在每个 `tools/call` 的 HTTPS 请求中注入以下两个请求头。
+| 企微身份 | HTTPS 请求头 | `params._meta` 字符串字段 |
+| --- | --- | --- |
+| 短期令牌 | `X-WeCom-Access-Token` | `wecom-cli-mcp/access-token` |
+| 自有机器人 | `X-WeCom-Bot-ID` 和 `X-WeCom-Bot-Secret` | `wecom-cli-mcp/bot-id` 和 `wecom-cli-mcp/bot-secret` |
 
-```http
-Authorization: Bearer <MCP 服务访问密钥>
-X-WeCom-Access-Token: <当前机器人的企微访问令牌>
+令牌传 `WECOM_CLI_ACCESS_TOKEN` 原值，不加 Bearer 前缀，由调用端刷新。机器人模式使用官方 CLI 的 Bot ID 和 Secret，不接受群机器人 webhook key。适配器按官方 [bootstrap.rs](https://github.com/WecomTeam/wecom-cli/blob/main/crates/wecom-cli/src/auth/bootstrap.rs) 在本地签名，仅向固定的 `https://qyapi.weixin.qq.com/cgi-bin/aibot/cli/get_cli_config` 请求一次令牌，超时 8 秒，不跟随重定向。Secret 不进入 CLI 命令行或子进程环境，换得的令牌仅供本次调用。
+
+以下仅展示 stdio 请求中的元数据位置，实际值由可信后端注入。
+
+```json
+{"_meta":{"wecom-cli-mcp/bot-id":"<Bot ID>","wecom-cli-mcp/bot-secret":"<Secret>"}}
 ```
 
-第二个头传官方 CLI 的 `WECOM_CLI_ACCESS_TOKEN` 原值，不加 Bearer 前缀。调用方负责获取和刷新令牌。这里不接受 Bot ID、Secret 或群机器人 webhook key。网关需保留该头、覆盖不可信来源传入的值并对日志脱敏。不要把凭证写进提示词、工具参数或共享客户端的全局请求头。
+网关必须透传凭证并对请求头和元数据禁用明文日志。先发送空字符串确认收到凭证错误，若字段被丢弃则停止接入，避免以默认身份执行。不要把凭证写入提示词、工具参数或共享客户端的全局请求头。
 
-- `initialize`、`tools/list` 等发现请求只需 MCP 鉴权。caller 模式下工具调用缺少企微令牌、重复传入、格式错误或与服务密钥相同时返回 HTTP 400。令牌过期或权限不足时返回 CLI 错误，不回退到服务端身份。
+- `initialize`、`tools/list` 等发现请求不需要企微凭证。工具调用混用两种凭证、跨请求头和元数据拼接、缺项、空值、重复、换取失败，或 caller 模式完全未传凭证时，均返回 HTTP 400 或 JSON-RPC 错误 `-32001`。令牌过期或权限不足时返回 CLI 错误，不回退到服务端身份。
 - 同一次调用中的所有 CLI 步骤共用该令牌及临时配置目录，调用结束后清理目录。不同请求不复用登录状态。单实例仍只允许一个工具调用执行，繁忙时返回 HTTP 429。
 - 默认模式 `server` 继续使用服务端授权，收到该企微请求头会拒绝请求，防止调用方误用服务端权限。
 
@@ -79,7 +85,7 @@ X-WeCom-Access-Token: <当前机器人的企微访问令牌>
 
 上游在 [npm](https://www.npmjs.com/package/@wecom/cli) 发布 CLI；没有可订阅的 GitHub Release。工作流每天北京时间约 03:27 查 npm 的稳定 `latest`，仅在同名 Release 不存在时构建；amd64/arm64 都在原生 runner 验证 CLI 版本、stdio 与鉴权后的 HTTP 握手后，才合并并发布镜像与 GitHub Release。两个版本标签 `vX.Y.Z` 与 `X.Y.Z` 都指向同一 manifest。构建校验 npm 提供的 SHA-512 integrity。Release 会镜像上游 CHANGELOG.md 中完全匹配的版本章节并附来源；缺失时保留标记，下次检查若已补上则只更新说明，不重建镜像。
 
-本次修订使用 `v1.3.6-mcp.2` 和 `1.3.6-mcp.2`，内置 CLI 仍为 `1.3.6`。原有 `v1.3.6` 和 `1.3.6` 标签保持不变。
+本次修订使用 `v1.3.6-mcp.3` 和 `1.3.6-mcp.3`，内置 CLI 仍为 `1.3.6`。原有 `v1.3.6` 和 `1.3.6` 标签保持不变。
 
 适配器改动推送到 `main` 并通过 CI 后，工作流会自动重建当前稳定上游版本，更新同版本的 Release、附件和镜像标签。手动运行也可重建同版本。架构镜像按 digest 上传。
 

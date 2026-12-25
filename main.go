@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,7 +264,7 @@ const credentialError = -32001
 const tokenMeta = "wecom-cli-mcp/access-token"
 
 func authGuide(mode string) string {
-	return "当前企微凭证模式 " + mode + "。server 使用服务端身份，caller 必须由客户端提供令牌，hybrid 仅在未传时使用服务端身份。令牌错误或权限不足时禁止改用默认身份重试。凭证由可信客户端注入，勿向用户索取或写入工具参数。"
+	return "当前企微凭证模式 " + mode + "。server 使用服务端身份，caller 必须由客户端提供访问令牌或 Bot ID 与 Secret，hybrid 仅在未传时使用服务端身份。凭证错误、换取失败或权限不足时禁止改用默认身份重试。凭证由可信客户端注入，勿向用户索取或写入工具参数。"
 }
 
 func respond(ctx context.Context, bin string, r request) (any, int, string) {
@@ -357,32 +358,20 @@ func authMode() (string, error) {
 }
 
 // Transport credentials never belong in business tool arguments.
-func respondWithAuth(ctx context.Context, mode, bin string, r request, headers []string, httpServer *mcpHTTP) (any, int, string) {
+func respondWithAuth(ctx context.Context, mode, bin string, r request, headers http.Header, httpServer *mcpHTTP) (any, int, string) {
 	ctx = context.WithValue(ctx, modeKey{}, mode)
 	if r.Method == "tools/call" {
-		var p struct {
-			Meta map[string]json.RawMessage `json:"_meta"`
+		token, ok := resolveCaller(ctx, mode, r.Params, headers, httpServer)
+		if !ok {
+			return nil, credentialError, "Expected one valid caller credential (access token or Bot ID and Secret)"
 		}
-		if json.Unmarshal(r.Params, &p) != nil {
-			return nil, -32602, "invalid tool metadata"
-		}
-		if raw, ok := p.Meta[tokenMeta]; ok {
-			var token string
-			if json.Unmarshal(raw, &token) != nil || len(headers) > 0 {
-				return nil, credentialError, "invalid or conflicting caller credentials"
-			}
-			headers = []string{token}
-		}
-		if len(headers) > 0 || mode == "caller" {
-			if mode == "server" || len(headers) != 1 || !bearerToken.MatchString(headers[0]) || (httpServer != nil && httpServer.authorized("Bearer "+headers[0])) {
-				return nil, credentialError, "Expected one distinct caller credential"
-			}
+		if token != "" {
 			dir, err := temporary()
 			if err != nil {
 				return nil, -32603, "cannot isolate caller credentials"
 			}
 			defer os.RemoveAll(dir)
-			ctx = context.WithValue(ctx, callerKey{}, callerCredentials{headers[0], dir})
+			ctx = context.WithValue(ctx, callerKey{}, callerCredentials{token, dir})
 		}
 	}
 	return respond(ctx, bin, r)

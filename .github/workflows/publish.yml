@@ -41,7 +41,7 @@ jobs:
           release_tag="v$version"
           # Keep the original 1.3.6 release and both of its image tags intact.
           if [[ "$version" == 1.3.6 ]]; then
-            release_tag="v$version-mcp.2"
+            release_tag="v$version-mcp.3"
           fi
           echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
           status=$(curl -sS --retry 3 -o /tmp/wecom-release-status.json -w '%{http_code}' \
