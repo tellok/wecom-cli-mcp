@@ -33,7 +33,7 @@ func TestSkillDiscoveryAndFallback(t *testing.T) {
 	callRPC := func(method string, args M) (M, int) {
 		t.Helper()
 		b, _ := json.Marshal(args)
-		out, code, _ := respond(context.Background(), "not-an-executable", request{Method: method, Params: b})
+		out, code, _ := respond(context.WithValue(context.Background(), modeKey{}, "hybrid"), "not-an-executable", request{Method: method, Params: b})
 		m, _ := out.(M)
 		return m, code
 	}
@@ -61,6 +61,9 @@ func TestSkillDiscoveryAndFallback(t *testing.T) {
 	}
 	r, code = callRPC("tools/list", M{})
 	for _, t0 := range r["tools"].([]M) {
+		if !strings.Contains(t0["description"].(string), "hybrid") {
+			t.Fatal("missing auth mode")
+		}
 		if t0["name"] != guideName && !strings.Contains(t0["description"].(string), guideName) {
 			t.Fatalf("tool is missing guide pointer: %s", t0["name"])
 		}

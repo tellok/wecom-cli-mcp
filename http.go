@@ -14,13 +14,24 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
+const callerHeader = "X-WeCom-Access-Token"
+
+var bearerToken = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
+type callerKey struct{}
+type callerCredentials struct {
+	token, dir string
+}
+
 type mcpHTTP struct {
+	mode               string
 	bin, allowedOrigin string
 	token              [32]byte
 	active             chan struct{}
@@ -36,7 +47,13 @@ func newHTTP(bin, token, origin string) (*mcpHTTP, error) {
 			return nil, errors.New("WECOM_MCP_ALLOWED_ORIGIN must be an exact HTTP(S) origin without a path")
 		}
 	}
-	return &mcpHTTP{bin, origin, sha256.Sum256([]byte(token)), make(chan struct{}, 1)}, nil
+	m := &mcpHTTP{bin: bin, allowedOrigin: origin, token: sha256.Sum256([]byte(token)), active: make(chan struct{}, 1)}
+	mode, err := authMode()
+	if err != nil {
+		return nil, err
+	}
+	m.mode = mode
+	return m, nil
 }
 func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/mcp" {
@@ -54,7 +71,11 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version")
+			headers := "Authorization, Content-Type, MCP-Protocol-Version"
+			if m.mode != "server" {
+				headers += ", " + callerHeader
+			}
+			w.Header().Set("Access-Control-Allow-Headers", headers)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -104,6 +125,12 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+
+	values := r.Header.Values(callerHeader)
+	if len(values) > 0 && m.mode == "server" {
+		http.Error(w, "Caller credentials disabled", http.StatusBadRequest)
+		return
+	}
 	if req.Method == "tools/call" {
 		select {
 		case m.active <- struct{}{}:
@@ -114,7 +141,11 @@ func (m *mcpHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, code, msg := respond(r.Context(), m.bin, req)
+	result, code, msg := respondWithAuth(r.Context(), m.mode, m.bin, req, values, m)
+	if code == credentialError {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
 	if code != 0 {
 		rpcError(w, http.StatusOK, req.ID, code, msg)
 		return

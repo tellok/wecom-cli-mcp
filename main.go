@@ -156,7 +156,17 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, argv...)
 	cmd.Dir = work
-	if len(argv) >= 3 && argv[0] == "smartpage" && argv[1] == "pages" && argv[2] == "get" {
+	caller, isolated := ctx.Value(callerKey{}).(callerCredentials)
+	if isolated {
+		// Keep server credentials, config, logs and additional headers out of caller requests.
+		cmd.Env = []string{"HOME=" + caller.dir, "WECOM_CLI_CONFIG_DIR=" + caller.dir,
+			"WECOM_CLI_LOG_DIR=" + caller.dir, "WECOM_CLI_ACCESS_TOKEN=" + caller.token, "TMPDIR=" + work}
+		for _, key := range []string{"PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+			if v, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+v)
+			}
+		}
+	} else if len(argv) >= 3 && argv[0] == "smartpage" && argv[1] == "pages" && argv[2] == "get" {
 		cmd.Env = append(cmd.Environ(), "TMPDIR="+work)
 	}
 	buf := new(capBuffer)
@@ -170,6 +180,9 @@ func runCLI(ctx context.Context, bin, work string, argv []string, textOK bool) M
 		return toolResult("WeCom CLI response exceeds 2 MiB", true)
 	}
 	output := bytes.TrimSpace(buf.Bytes())
+	if isolated && bytes.Contains(output, []byte(caller.token)) {
+		return toolResult("WeCom CLI response contained caller credentials", true)
+	}
 	var object M
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	decoder.UseNumber()
@@ -244,7 +257,17 @@ func readCLIOutputFile(work, name string) ([]byte, error) {
 	return data, nil
 }
 
+type modeKey struct{}
+
+const credentialError = -32001
+const tokenMeta = "wecom-cli-mcp/access-token"
+
+func authGuide(mode string) string {
+	return "当前企微凭证模式 " + mode + "。server 使用服务端身份，caller 必须由客户端提供令牌，hybrid 仅在未传时使用服务端身份。令牌错误或权限不足时禁止改用默认身份重试。凭证由可信客户端注入，勿向用户索取或写入工具参数。"
+}
+
 func respond(ctx context.Context, bin string, r request) (any, int, string) {
+	mode, _ := ctx.Value(modeKey{}).(string)
 	switch r.Method {
 	case "initialize":
 		var p struct{ ProtocolVersion string }
@@ -262,6 +285,10 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			caps["extensions"] = M{skillsExtension: M{}}
 			result["instructions"] = "Use the matching official WeCom CLI skill before calling a tool; discover via skills/list or wecom_get_skill_guide."
 		}
+		if mode != "" {
+			instructions, _ := result["instructions"].(string)
+			result["instructions"] = strings.TrimSpace(instructions + " " + authGuide(mode))
+		}
 		return result, 0, ""
 	case "skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read":
 		return activeSkills.rpc(r)
@@ -274,7 +301,22 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 			entry := M{"name": name, "description": t.desc, "inputSchema": M{"type": "object", "properties": t.props, "required": t.required, "additionalProperties": false}, "annotations": M{"readOnlyHint": !t.write, "destructiveHint": name == "wecom_doc_edit" || name == smartpageOverwrite || name == "wecom_cli_call" || name == "wecom_cli_helper_call", "idempotentHint": !t.write, "openWorldHint": true}}
 			names = append(names, entry)
 		}
-		return M{"tools": activeSkills.guideDescriptions(append(names, generatedList...))}, 0, ""
+		names = activeSkills.guideDescriptions(append(names, generatedList...))
+		if mode != "" {
+			for i, t := range names {
+				entry := M{}
+				for k, v := range t {
+					entry[k] = v
+				}
+				hint := "企微凭证 " + mode + "，由客户端管理，勿在参数中传密钥。"
+				if t["name"] == guideName || activeSkills == nil {
+					hint = authGuide(mode)
+				}
+				entry["description"] = t["description"].(string) + "\n" + hint
+				names[i] = entry
+			}
+		}
+		return M{"tools": names}, 0, ""
 	case "tools/call":
 		var p struct {
 			Name      string
@@ -302,7 +344,55 @@ func respond(ctx context.Context, bin string, r request) (any, int, string) {
 		return nil, -32601, "method not found"
 	}
 }
+
+func authMode() (string, error) {
+	switch mode := os.Getenv("WECOM_MCP_AUTH_MODE"); mode {
+	case "":
+		return "server", nil
+	case "server", "caller", "hybrid":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("WECOM_MCP_AUTH_MODE must be server, caller or hybrid")
+	}
+}
+
+// Transport credentials never belong in business tool arguments.
+func respondWithAuth(ctx context.Context, mode, bin string, r request, headers []string, httpServer *mcpHTTP) (any, int, string) {
+	ctx = context.WithValue(ctx, modeKey{}, mode)
+	if r.Method == "tools/call" {
+		var p struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		}
+		if json.Unmarshal(r.Params, &p) != nil {
+			return nil, -32602, "invalid tool metadata"
+		}
+		if raw, ok := p.Meta[tokenMeta]; ok {
+			var token string
+			if json.Unmarshal(raw, &token) != nil || len(headers) > 0 {
+				return nil, credentialError, "invalid or conflicting caller credentials"
+			}
+			headers = []string{token}
+		}
+		if len(headers) > 0 || mode == "caller" {
+			if mode == "server" || len(headers) != 1 || !bearerToken.MatchString(headers[0]) || (httpServer != nil && httpServer.authorized("Bearer "+headers[0])) {
+				return nil, credentialError, "Expected one distinct caller credential"
+			}
+			dir, err := temporary()
+			if err != nil {
+				return nil, -32603, "cannot isolate caller credentials"
+			}
+			defer os.RemoveAll(dir)
+			ctx = context.WithValue(ctx, callerKey{}, callerCredentials{headers[0], dir})
+		}
+	}
+	return respond(ctx, bin, r)
+}
+
 func serve(bin string, in io.Reader, out io.Writer) error {
+	mode, err := authMode()
+	if err != nil {
+		return err
+	}
 	s := bufio.NewScanner(in)
 	s.Buffer(make([]byte, 65536), 512<<10)
 	w := json.NewEncoder(out)
@@ -318,7 +408,7 @@ func serve(bin string, in io.Reader, out io.Writer) error {
 				continue
 			}
 			reply["id"] = r.ID
-			res, code, msg := respond(context.Background(), bin, r)
+			res, code, msg := respondWithAuth(context.Background(), mode, bin, r, nil, nil)
 			if code != 0 {
 				reply["error"] = M{"code": code, "message": msg}
 			} else {
